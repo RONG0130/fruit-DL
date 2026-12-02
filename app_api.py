@@ -1470,6 +1470,12 @@ if uploaded_files:
                 for rank, (column, hit) in enumerate(zip(columns, hits), start=1):
                     with column:
                         st.image(str(hit.path), caption=f"相似參考照片 {rank}", width="stretch")
+                        st.markdown(
+                            '<div style="text-align: center; opacity: 0.7; font-size: 0.875rem;">'
+                            f"來源：{html.escape(hit.path.name)}"
+                            "</div>",
+                            unsafe_allow_html=True,
+                        )
             else:
                 st.info("此病徵目前沒有可顯示的參考照片。")
 
