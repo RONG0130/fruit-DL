@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 主要用途 | 同一病徵的不同角度，合併成一份診斷 | 同一作物的多張照片，各自顯示病蟲害結果 |
 | 建立與查詢 | `POST /v1/tasks`、`GET /v1/tasks/{task_id}` | `POST /v2/tasks`、`GET /v2/tasks/{task_id}` |
-| 輸入 | 一次送同一作物的 1～5 張 JPEG 或 PNG，共用 Bearer Token 驗證 | 與 v1 相同 |
+| 輸入 | 上傳同一作物、同一病徵的 1～5 張不同角度照片（JPEG 或 PNG） | 上傳同一作物的 1～5 張照片，每張可有不同病徵（JPEG 或 PNG） |
 | 分數計算 | 將每個類別的多張機率取平均，再取前三名 | 直接使用每張自己的機率，各取前三名 |
 | 回應結構 | `result` 是一份 `academy_model_result.v1` 診斷 | `result` 是 `academy_model_result.v2`，`results` 依上傳順序排列，每張的 `diagnosis` 沿用 v1 診斷物件 |
 | 單張下載或驗證失敗 | 整筆任務回傳 `FAILED` | 只有該張回傳 `FAILED`，其他有效圖片仍可產出結果 |
