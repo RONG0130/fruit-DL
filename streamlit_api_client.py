@@ -30,8 +30,11 @@ class PlantDiagnosisAPIClient:
         base_url: str,
         api_token: str,
         timeout_seconds: float = 10.0,
+        *,
+        api_version: int = 1,
     ):
         self.base_url = base_url.rstrip("/")
+        self.api_path = f"/v{api_version}"
         self.timeout = httpx.Timeout(
             timeout_seconds
         )
@@ -75,7 +78,7 @@ class PlantDiagnosisAPIClient:
 
         try:
             response = httpx.get(
-                f"{self.base_url}/v1/health",
+                f"{self.base_url}{self.api_path}/health",
                 headers=self.headers,
                 timeout=self.timeout,
             )
@@ -111,7 +114,7 @@ class PlantDiagnosisAPIClient:
 
         try:
             response = httpx.post(
-                f"{self.base_url}/v1/tasks",
+                f"{self.base_url}{self.api_path}/tasks",
                 json=payload,
                 headers=self.headers,
                 timeout=self.timeout,
@@ -130,7 +133,7 @@ class PlantDiagnosisAPIClient:
 
         try:
             response = httpx.get(
-                f"{self.base_url}/v1/tasks/{task_id}",
+                f"{self.base_url}{self.api_path}/tasks/{task_id}",
                 headers=self.headers,
                 timeout=self.timeout,
             )
@@ -142,3 +145,17 @@ class PlantDiagnosisAPIClient:
             ) from error
 
         return self._parse_response(response)
+
+    def get_reference_image(self, path: str) -> bytes:
+        """只向設定的 API 主機取得 Bearer Token 保護的相似照片。"""
+        if not path.startswith("/v2/tasks/"):
+            raise APIClientError("INVALID_REFERENCE_URL", "參考照片網址格式不正確")
+        try:
+            response = httpx.get(
+                f"{self.base_url}{path}", headers=self.headers, timeout=self.timeout,
+            )
+        except httpx.RequestError as error:
+            raise APIClientError("REFERENCE_CONNECTION_FAILED", "參考照片連線失敗") from error
+        if not response.is_success:
+            self._parse_response(response)
+        return response.content

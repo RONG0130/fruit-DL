@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import (
     HTTPAuthorizationCredentials,
     HTTPBearer,
@@ -20,6 +20,7 @@ from predict import PlantDiseasePredictor
 
 from api import store
 from api.model_registry import ModelManager, check_artifacts, load_plant_predictor
+from api.references import load_thumbnail
 from api.schemas import (
     CreateTaskRequest,
     CreateTaskResponse,
@@ -332,6 +333,7 @@ async def unexpected_error_handler(
     )
 
 
+@app.get("/v2/health", response_model=HealthResponse)
 @app.get(
     "/v1/health",
     response_model=HealthResponse,
@@ -353,7 +355,16 @@ async def create_task(
     body: CreateTaskRequest,
 ):
     """建立非同步辨識任務。"""
+    return await create_versioned_task(body, 1)
 
+
+@app.post("/v2/tasks", response_model=CreateTaskResponse)
+async def create_individual_task(body: CreateTaskRequest):
+    """建立以批次推論處理的逐張辨識任務。"""
+    return await create_versioned_task(body, 2)
+
+
+async def create_versioned_task(body: CreateTaskRequest, version: int):
     if body.task.academy_type != "plant_diagnosis":
         raise APIError(
             status_code=400,
@@ -378,13 +389,16 @@ async def create_task(
         )
 
     try:
-        task, is_new = await store.create_or_get_task(body)
+        request = body if version == 1 else {**body.model_dump(mode="json"), "api_version": 2}
+        task, is_new = await store.create_or_get_task(request)
     except store.TaskPlantConflict:
         raise APIError(
             status_code=409,
             code="TASK_PLANT_CONFLICT",
             message="同一平台任務編號不可改用其他植物模型",
         )
+    except store.TaskVersionConflict:
+        raise APIError(409, "TASK_VERSION_CONFLICT", "請為不同 API 版本使用不同的平台任務編號")
 
     if is_new:
         app.state.task_queue.put_nowait(
@@ -403,16 +417,29 @@ async def create_task(
 @app.get("/v1/tasks/{task_id}")
 async def get_task(task_id: str):
     """查詢任務狀態及結果。"""
+    return await task_response(task_id, 1)
 
+
+@app.get("/v2/tasks/{task_id}")
+async def get_individual_task(task_id: str):
+    """查詢批次狀態與逐張結果。"""
+    return await task_response(task_id, 2)
+
+
+async def get_versioned_task(task_id: str, version: int) -> dict:
     task = await store.get_task(task_id)
 
-    if task is None:
+    if task is None or (task.get("request") or {}).get("api_version", 1) != version:
         raise APIError(
             status_code=404,
             code="TASK_NOT_FOUND",
             message="找不到任務，或結果已超過保存期限",
         )
+    return task
 
+
+async def task_response(task_id: str, version: int) -> dict:
+    task = await get_versioned_task(task_id, version)
     status = task["status"]
 
     response = {
@@ -432,7 +459,30 @@ async def get_task(task_id: str):
         return response
 
     if status == "SUCCEEDED":
-        response["result"] = task["result"]
+        result = task["result"]
+        if version == 2:
+            result = {
+                **result,
+                "results": [
+                    {
+                        **item,
+                        "similar_images": [
+                            {
+                                "filename": reference["filename"],
+                                "similarity": reference["similarity"],
+                                "image_url": (
+                                    f"/v2/tasks/{task_id}/images/"
+                                    f"{item['image_index']}/references/{rank}"
+                                ),
+                            }
+                            for rank, reference in enumerate(item["similar_images"], start=1)
+                        ],
+                    }
+                    if "similar_images" in item else item
+                    for item in result["results"]
+                ],
+            }
+        response["result"] = result
         return response
 
     if status == "FAILED":
@@ -444,3 +494,27 @@ async def get_task(task_id: str):
         code="INTERNAL_ERROR",
         message="任務狀態異常",
     )
+
+
+@app.get(
+    "/v2/tasks/{task_id}/images/{image_index}/references/{rank}",
+    responses={200: {"content": {"image/jpeg": {}}}},
+    response_class=Response,
+)
+async def get_reference_thumbnail(task_id: str, image_index: int, rank: int):
+    """提供此任務回傳的參考縮圖，使用相同的 Bearer Token 驗證。"""
+    task = await get_versioned_task(task_id, 2)
+    result = task["result"]
+    if result is not None and 1 <= image_index <= len(result["results"]):
+        references = result["results"][image_index - 1].get("similar_images", [])
+        if 1 <= rank <= len(references):
+            try:
+                image = await asyncio.to_thread(
+                    load_thumbnail, result["plant"], references[rank - 1]["relative_path"],
+                )
+                return Response(
+                    image, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"},
+                )
+            except (OSError, ValueError):
+                LOGGER.warning("任務 %s 的參考縮圖無法讀取", task_id, exc_info=True)
+    raise APIError(404, "REFERENCE_NOT_FOUND", "找不到參考照片")

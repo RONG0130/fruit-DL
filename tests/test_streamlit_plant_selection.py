@@ -65,6 +65,7 @@ def test_changing_plant_invalidates_existing_image_result():
         "latest_task_response": {"status": "SUCCEEDED"},
         "latest_error": "old-error",
         "latest_similarity": {"selected_index": 0},
+        "latest_diagnosis_seconds": 2.5,
         "selected_plant": "tea",
     }
     clear_task_state(state)
@@ -74,6 +75,7 @@ def test_changing_plant_invalidates_existing_image_result():
         "latest_task_response": None,
         "latest_error": None,
         "latest_similarity": None,
+        "latest_diagnosis_seconds": None,
         "selected_plant": "tea",
     }
 

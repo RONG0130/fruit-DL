@@ -12,6 +12,7 @@
 import asyncio
 import logging
 import os
+from time import perf_counter
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -26,6 +27,7 @@ from api.image_downloader import (
 )
 from api.result_mapper import build_api_result
 from api.model_registry import ModelManager
+from api.references import find_references
 
 
 LOGGER = logging.getLogger(__name__)
@@ -106,6 +108,65 @@ async def predictor_for_task(predictor, plant: str):
         yield predictor
 
 
+async def process_individual_images(task_id, predictor, plant, images, temp_dir) -> dict:
+    """下載可用圖片後執行一次批次推論，依原順序保存個別結果。"""
+    rows = []
+    valid_images = []
+    for index, image in enumerate(images, start=1):
+        row = {"image_index": index}
+        rows.append(row)
+        try:
+            path, = await download_images([image], temp_dir / str(index))
+        except ImageDownloadError:
+            row.update(status="FAILED", error={
+                "code": "IMAGE_DOWNLOAD_FAILED", "message": f"第 {index} 張圖片下載或驗證失敗",
+            })
+        else:
+            valid_images.append((row, path))
+        await store.mark_processing(task_id, progress=5 + int(30 * index / len(images)))
+
+    timings = {"model_inference_seconds": None, "faiss_seconds": None}
+    if valid_images:
+        await store.mark_processing(task_id, progress=40)
+        async with predictor_for_task(predictor, plant) as selected:
+            model_path = selected.model_path
+            started = perf_counter()
+            predictions = await asyncio.to_thread(
+                selected.infer_batch,
+                [path for _, path in valid_images],
+                include_embeddings=True,
+            )
+            timings["model_inference_seconds"] = perf_counter() - started
+        await store.mark_processing(task_id, progress=85)
+
+        for (row, _), (scores, embedding) in zip(valid_images, predictions, strict=True):
+            diagnosis = build_api_result(scores[:3], image_count=1, plant=plant, individual=True)
+            row.update(status="SUCCEEDED", diagnosis=diagnosis, similar_images=[])
+            if diagnosis["need_more_info"]:
+                row["similarity_status"] = "SKIPPED"
+                continue
+            started = perf_counter()
+            try:
+                row["similar_images"] = await asyncio.to_thread(
+                    find_references, plant, scores[0][0], embedding, model_path,
+                )
+                row["similarity_status"] = "SUCCEEDED"
+            except Exception:
+                LOGGER.exception("任務 %s 第 %s 張參考照片查詢失敗", task_id, row["image_index"])
+                row["similarity_status"] = "UNAVAILABLE"
+            finally:
+                timings["faiss_seconds"] = (timings["faiss_seconds"] or 0.0) + (
+                    perf_counter() - started
+                )
+
+    return {
+        "schema_version": "academy_model_result.v2",
+        "plant": plant,
+        "results": rows,
+        "timings": timings,
+    }
+
+
 async def process_task(
     task_id: str,
     predictor: PlantDiseasePredictor | ModelManager,
@@ -137,6 +198,15 @@ async def process_task(
         with TemporaryDirectory(
             prefix=f"{task_id}_"
         ) as temporary_directory:
+            plant = request_data.get("task", {}).get("plant", "annona")
+            if request_data.get("api_version", 1) == 2:
+                result = await process_individual_images(
+                    task_id, predictor, plant, image_inputs, Path(temporary_directory),
+                )
+                await store.mark_processing(task_id, progress=95)
+                await store.mark_succeeded(task_id, result)
+                return
+
             async def update_download_progress(
                 completed_count: int,
                 total_count: int,
@@ -173,16 +243,22 @@ async def process_task(
             all_class_predictions = []
             image_count = len(image_paths)
 
-            plant = request_data.get("task", {}).get("plant", "annona")
             # 整個多圖推論期間持有同一模型，其他請求不能切換 GPU。
             async with predictor_for_task(predictor, plant) as selected:
-                for image_index, image_path in enumerate(image_paths, start=1):
-                    predictions = await asyncio.to_thread(
-                        predict_single_image, selected, image_path
+                if hasattr(selected, "infer_batch"):
+                    batch = await asyncio.to_thread(
+                        selected.infer_batch, image_paths, include_embeddings=False,
                     )
-                    all_class_predictions.append(predictions)
-                    inference_progress = 40 + int(image_index / image_count * 45)
-                    await store.mark_processing(task_id, progress=inference_progress)
+                    all_class_predictions = [scores for scores, _ in batch]
+                    await store.mark_processing(task_id, progress=85)
+                else:
+                    for image_index, image_path in enumerate(image_paths, start=1):
+                        predictions = await asyncio.to_thread(
+                            predict_single_image, selected, image_path
+                        )
+                        all_class_predictions.append(predictions)
+                        inference_progress = 40 + int(image_index / image_count * 45)
+                        await store.mark_processing(task_id, progress=inference_progress)
 
             # 所有圖片推論完成，開始合併平均機率。
             await store.mark_processing(

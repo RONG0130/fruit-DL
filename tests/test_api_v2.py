@@ -1,0 +1,131 @@
+import json
+import time
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import torch
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from api import main, store, worker
+from api.image_downloader import ImageDownloadError
+from predict import PlantDiseasePredictor
+from similarity_demo import build_crop_indexes, checkpoint_sha256
+
+
+def test_predictor_batches_images_and_reuses_features():
+    class Model:
+        def forward_features(self, inputs):
+            assert inputs.shape == (2, 1)
+            self.calls += 1
+            return inputs
+
+        def forward_head(self, features, pre_logits=False):
+            return features if pre_logits else torch.cat((features, -features), dim=1)
+
+        calls = 0
+
+    predictor = PlantDiseasePredictor.__new__(PlantDiseasePredictor)
+    predictor.model = Model()
+    predictor.device = "cpu"
+    predictor.classes_dict = {"0": "Rust", "1": "Anthracnose"}
+    predictor.transform = lambda image: torch.tensor([image.getpixel((0, 0))[0] - 1.0])
+    images = [Image.new("RGB", (1, 1), (value, 0, 0)) for value in (2, 0)]
+
+    results = predictor.infer_batch(images, include_embeddings=True)
+
+    assert predictor.model.calls == 1
+    assert [scores[0][0] for scores, _ in results] == ["Rust", "Anthracnose"]
+    assert [embedding.tolist() for _, embedding in results] == [[1.0], [-1.0]]
+
+
+def test_v2_preserves_photo_order_and_serves_authorized_references(tmp_path, monkeypatch):
+    class Predictor:
+        model_path = tmp_path / "model.pth"
+
+        def infer_batch(self, paths, *, include_embeddings):
+            assert len(paths) == 2
+            rust = [("Rust", 90.0), ("Anthracnose", 10.0)]
+            anthracnose = [("Anthracnose", 85.0), ("Rust", 15.0)]
+            feature = np.array([1, 0], dtype=np.float32) if include_embeddings else None
+            return [(rust, feature), (anthracnose, feature)]
+
+    Predictor.model_path.write_bytes(b"model version")
+    data_root = tmp_path / "datasets"
+    data_dir = data_root / "annona" / "v1"
+    classes = ["Rust", "Anthracnose"]
+    for label in classes:
+        folder = data_dir / "train" / label
+        folder.mkdir(parents=True)
+        Image.new("RGB", (16, 16)).save(folder / f"{label}.jpg")
+    index_root = tmp_path / "faiss"
+    build_crop_indexes(
+        "annona", data_dir, index_root / "annona", classes,
+        checkpoint_sha256(Predictor.model_path), lambda path: np.array([1, 0]),
+    )
+
+    async def download(images, target_directory, progress_callback=None):
+        if any("bad.jpg" in image["image_url"] for image in images):
+            raise ImageDownloadError("IMAGE_DOWNLOAD_FAILED", "could not download")
+        return [target_directory / f"{i}.jpg" for i in range(len(images))]
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "tasks.db")
+    monkeypatch.setattr(main, "load_predictor", Predictor)
+    monkeypatch.setattr(main, "check_artifacts", lambda plant: None)
+    monkeypatch.setattr(worker, "download_images", download)
+    monkeypatch.setenv("ACADEMY_API_TOKEN", "test-token")
+    monkeypatch.setenv("FRUIT_FAISS_INDEX_ROOT", str(index_root))
+    monkeypatch.setenv("FRUIT_FAISS_DATA_ROOT", str(data_root))
+    auth = {"Authorization": "Bearer test-token"}
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    body = {
+        "platform_task_id": "multi",
+        "task": {"academy_type": "plant_diagnosis", "plant": "annona"},
+        "images": [
+            {"image_url": f"https://example.com/{name}.jpg", "mime_type": "image/jpeg",
+             "expires_at": expires}
+            for name in ("first", "bad", "third")
+        ],
+    }
+
+    def wait_for_result(client, version, task_id):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            data = client.get(f"/v{version}/tasks/{task_id}", headers=auth).json()
+            if data["status"] in {"SUCCEEDED", "FAILED"}:
+                return data
+            time.sleep(0.02)
+        raise AssertionError(f"任務 {task_id} 未完成")
+
+    with TestClient(main.app) as client:
+        response = client.post("/v2/tasks", json=body, headers=auth)
+        assert response.status_code == 200
+        task_id = response.json()["task_id"]
+        assert client.post("/v2/tasks", json=body, headers=auth).json()["task_id"] == task_id
+        assert client.post("/v1/tasks", json=body, headers=auth).status_code == 409
+        assert client.get(f"/v1/tasks/{task_id}", headers=auth).status_code == 404
+        data = wait_for_result(client, 2, task_id)
+        assert data["status"] == "SUCCEEDED", data
+        results = data["result"]["results"]
+        assert [row["image_index"] for row in results] == [1, 2, 3]
+        assert [row["status"] for row in results] == ["SUCCEEDED", "FAILED", "SUCCEEDED"]
+        assert results[0]["diagnosis"]["raw_output"]["model_label"] == "Rust"
+        assert results[2]["diagnosis"]["raw_output"]["model_label"] == "Anthracnose"
+        thumbnail = results[0]["similar_images"][0]
+        assert thumbnail["filename"] == "Rust.jpg"
+        assert str(tmp_path) not in json.dumps(data, ensure_ascii=False)
+        assert "relative_path" not in thumbnail
+        assert client.get(thumbnail["image_url"]).status_code == 401
+        image = client.get(thumbnail["image_url"], headers=auth)
+        assert image.status_code == 200
+        assert image.headers["content-type"].startswith("image/jpeg")
+
+        legacy_body = {
+            **body, "platform_task_id": "legacy-multi", "images": [body["images"][0], body["images"][2]],
+        }
+        legacy = client.post("/v1/tasks", json=legacy_body, headers=auth)
+        assert legacy.status_code == 200
+        legacy_result = wait_for_result(client, 1, legacy.json()["task_id"])["result"]
+        assert legacy_result["schema_version"] == "academy_model_result.v1"
+        assert legacy_result["raw_output"] == {"model_label": "Rust", "model_score": 0.525}
+        assert "results" not in legacy_result

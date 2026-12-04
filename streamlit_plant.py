@@ -55,6 +55,6 @@ def clear_task_state(state) -> None:
     """清除前一次診斷資料，保留植物選擇與已上傳圖片。"""
     for key in (
         "latest_task_id", "latest_result", "latest_task_response", "latest_error",
-        "latest_similarity",
+        "latest_similarity", "latest_diagnosis_seconds",
     ):
         state[key] = None

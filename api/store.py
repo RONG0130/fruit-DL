@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS tasks (
 class TaskPlantConflict(Exception):
     """同一平台任務編號不可改用另一植物模型。"""
 
+class TaskVersionConflict(Exception):
+    """同一平台任務編號不可跨 API 版本重用。"""
+
 
 def utc_now() -> datetime:
     """取得包含時區的 UTC 現在時間。"""
@@ -195,6 +198,8 @@ async def create_or_get_task(request: Any) -> tuple[dict, bool]:
 
         if existing is not None:
             stored = row_to_task(existing)
+            if stored["request"].get("api_version", 1) != payload.get("api_version", 1):
+                raise TaskVersionConflict(platform_task_id)
             old_plant = stored["request"].get("task", {}).get("plant", "annona")
             new_plant = payload.get("task", {}).get("plant", "annona")
             if old_plant != new_plant:

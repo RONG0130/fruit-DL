@@ -3,16 +3,16 @@
 植物病蟲害智慧辨識系統。
 
 本版本保留學長姐原本的 Streamlit 畫面設計，
-診斷仍由 FastAPI 執行；相似圖片 demo 會在本機另載入 CPU 模型。
+診斷與相似照片搜尋由 FastAPI v2 批次處理，結果按上傳順序顯示。
 
 新的資料流程：
 1. Streamlit 接收使用者上傳的 1～5 張圖片。
-2. Streamlit 呼叫 POST /v1/tasks 建立任務。
-3. Streamlit 呼叫 GET /v1/tasks/{task_id} 輪詢狀態。
+2. Streamlit 呼叫 POST /v2/tasks 建立任務。
+3. Streamlit 呼叫 GET /v2/tasks/{task_id} 輪詢狀態。
 4. FastAPI 在背景下載圖片並執行模型。
 5. Streamlit 取得 SUCCEEDED 結果後顯示診斷內容。
-6. GET /v1/health 用來確認 FastAPI 是否正常。
-7. Streamlit 另以同版模型和 FAISS 索引展示同病徵參考照片。
+6. GET /v2/health 用來確認 FastAPI 是否正常。
+7. Streamlit 向 API 讀取每張診斷相對應的參考縮圖。
 """
 
 import hashlib
@@ -40,7 +40,6 @@ from streamlit_plant import (
     selection_fingerprint,
     clear_task_state,
 )
-from similarity_demo import DemoPredictorHolder, retrieve_demo_gallery
 
 
 # ============================================================
@@ -56,10 +55,6 @@ UPLOAD_DIRECTORY = (
     / "runtime"
     / "streamlit_uploads"
 )
-FAISS_INDEX_ROOT = Path(
-    os.getenv("STREAMLIT_FAISS_INDEX_ROOT", str(PROJECT_ROOT / "runtime" / "faiss"))
-)
-
 # FastAPI 網址。
 # 正式部署時可以透過環境變數改成農科院提供的 HTTPS 網址。
 API_BASE_URL = os.getenv(
@@ -283,6 +278,7 @@ def initialize_session_state() -> None:
         "upload_fingerprint": None,
         "latest_task_id": None,
         "latest_result": None,
+        "latest_diagnosis_seconds": None,
         "latest_task_response": None,
         "latest_error": None,
         "latest_similarity": None,
@@ -305,22 +301,17 @@ def get_api_client() -> PlantDiagnosisAPIClient:
     """
     建立 FastAPI Client。
 
-    這裡只快取 API Client；相似圖片 demo 的本機模型由獨立 holder 管理。
+    新版 Demo 使用逐張回傳診斷的 v2。
     """
 
     return PlantDiagnosisAPIClient(
         base_url=API_BASE_URL,
         api_token=API_TOKEN,
+        api_version=2,
     )
 
 
 api_client = get_api_client()
-
-
-@st.cache_resource
-def get_demo_predictor_holder() -> DemoPredictorHolder:
-    """FAISS demo 的 CPU 模型快取，一次只保留一個作物。"""
-    return DemoPredictorHolder()
 
 
 # ============================================================
@@ -399,7 +390,7 @@ def save_uploaded_files(
             實際保存的本機檔案。
 
         image_inputs：
-            POST /v1/tasks 需要的 images 資料。
+            POST /v2/tasks 需要的 images 資料。
     """
 
     UPLOAD_DIRECTORY.mkdir(
@@ -573,11 +564,13 @@ def run_diagnosis(
     建立 FastAPI 任務並輪詢到完成。
 
     使用的 API：
-    1. GET /v1/health
-    2. POST /v1/tasks
-    3. GET /v1/tasks/{task_id}
+    1. GET /v2/health
+    2. POST /v2/tasks
+    3. GET /v2/tasks/{task_id}
     """
 
+    diagnosis_started_at = time.perf_counter()
+    st.session_state.latest_diagnosis_seconds = None
     st.session_state.latest_similarity = None
 
     if not api_client.health_check():
@@ -612,7 +605,7 @@ def run_diagnosis(
             )
         )
 
-        # 呼叫 POST /v1/tasks。
+        # 呼叫 POST /v2/tasks。
         created_task = api_client.create_task(
             platform_task_id=platform_task_id,
             images=image_inputs,
@@ -657,7 +650,7 @@ def run_diagnosis(
         )
 
         while time.monotonic() < deadline:
-            # 呼叫 GET /v1/tasks/{task_id}。
+            # 呼叫 GET /v2/tasks/{task_id}。
             task_data = api_client.get_task(
                 task_id
             )
@@ -700,6 +693,9 @@ def run_diagnosis(
 
             elif status == "SUCCEEDED":
                 terminal_reached = True
+                st.session_state.latest_diagnosis_seconds = (
+                    time.perf_counter() - diagnosis_started_at
+                )
 
                 progress_bar.progress(100)
 
@@ -791,6 +787,9 @@ def display_api_result(
     image_count: int,
     top_k: int,
     confidence_threshold: int,
+    *,
+    chart_key: str | None = None,
+    show_response: bool = True,
 ) -> None:
     """使用學長姐原本的畫面風格顯示 API 結果。"""
 
@@ -1125,18 +1124,16 @@ def display_api_result(
     st.altair_chart(
         chart,
         width="stretch",
+        key=chart_key,
     )
 
     # --------------------------------------------------------
     # 完整 API 回應
     # --------------------------------------------------------
 
-    with st.expander(
-        "完整 API 回應（開發測試）"
-    ):
-        # 顯示 GET /v1/tasks/{task_id} 的完整外層回應，
-        # 包含 task_id、status 與 result，方便逐欄對照規格書。
-        st.json(task_response)
+    if show_response:
+        with st.expander("完整 API 回應（開發測試）"):
+            st.json(task_response)
 
 
 # ============================================================
@@ -1229,11 +1226,11 @@ st.caption(
 
 st.info(
     f"目前選擇：{PLANT_OPTIONS[selected_plant]}。"
-    "請上傳該植物同一植株的照片。"
+    "請上傳同一作物的照片，每張會各自辨識。"
 )
 
 uploaded_files = st.file_uploader(
-    "上傳同一植株的 1～5 張照片",
+    "上傳同一作物的 1～5 張照片",
     type=[
         "jpg",
         "jpeg",
@@ -1241,7 +1238,7 @@ uploaded_files = st.file_uploader(
     ],
     accept_multiple_files=True,
     help=(
-        "請上傳同一植株、同一病徵問題的不同角度照片。"
+        "每張照片可以有不同病徵。若要辨識其他作物，請另開一批。"
     ),
     label_visibility="hidden",
 )
@@ -1406,78 +1403,53 @@ if uploaded_files:
 
     if st.session_state.latest_result:
         st.markdown("---")
-
-        display_api_result(
-            result=(
-                st.session_state.latest_result
-            ),
-            task_response=(
-                st.session_state.latest_task_response
-                or {
-                    "task_id": (
-                        st.session_state.latest_task_id
-                    ),
-                    "status": "SUCCEEDED",
-                    "result": (
-                        st.session_state.latest_result
-                    ),
-                }
-            ),
-            image_count=len(uploaded_files),
-            top_k=top_k,
-            confidence_threshold=(
-                confidence_threshold
-            ),
-        )
-
-        # API 保留原有結果格式；相似圖片只在本機 demo 額外計算。
+        results = st.session_state.latest_result["results"]
         if st.session_state.latest_similarity is None:
-            try:
-                query_images = []
-                for uploaded_file in uploaded_files:
-                    with Image.open(BytesIO(uploaded_file.getvalue())) as image:
-                        query_images.append(image.convert("RGB"))
-                with st.spinner("正在尋找同病徵的相似參考照片…"):
-                    gallery = retrieve_demo_gallery(
-                        plant=selected_plant,
-                        result=st.session_state.latest_result,
-                        images=query_images,
-                        holder=get_demo_predictor_holder(),
-                        index_root=FAISS_INDEX_ROOT,
-                    )
-                st.session_state.latest_similarity = {"gallery": gallery}
-            except (OSError, RuntimeError, ValueError, KeyError) as error:
-                st.session_state.latest_similarity = {"error": str(error)}
+            st.session_state.latest_similarity = {}
+        thumbnails = st.session_state.latest_similarity
 
-        similarity_state = st.session_state.latest_similarity
-        if similarity_state.get("error"):
-            st.warning("相似照片目前無法顯示：" + similarity_state["error"])
-        elif similarity_state.get("gallery") is not None:
-            selected_index, hits = similarity_state["gallery"]
-            predicted_label = st.session_state.latest_result["raw_output"]["model_label"]
-            class_name_zh = dict(PLANT_CLASSES[selected_plant]).get(
-                predicted_label, predicted_label
-            )
-            st.markdown("---")
-            st.subheader(f"{class_name_zh}的相似參考照片")
-            st.caption(
-                f"使用第 {selected_index + 1} 張上傳照片"
-                f"（{uploaded_files[selected_index].name}）搜尋；"
-                "參考照片僅供影像比對，不代表診斷已獲確認。"
-            )
-            if hits:
-                columns = st.columns(len(hits))
-                for rank, (column, hit) in enumerate(zip(columns, hits), start=1):
-                    with column:
-                        st.image(str(hit.path), caption=f"相似參考照片 {rank}", width="stretch")
-                        st.markdown(
-                            '<div style="text-align: center; opacity: 0.7; font-size: 0.875rem;">'
-                            f"來源：{html.escape(hit.path.name)}"
-                            "</div>",
-                            unsafe_allow_html=True,
-                        )
-            else:
-                st.info("此病徵目前沒有可顯示的參考照片。")
+        for item in results:
+            image_index = item["image_index"]
+            original_name = uploaded_files[image_index - 1].name
+            with st.expander(f"第 {image_index} 張 · {original_name}", expanded=False):
+                if item["status"] == "FAILED":
+                    st.error(item["error"]["message"])
+                    continue
+
+                display_api_result(
+                    result=item["diagnosis"],
+                    task_response=st.session_state.latest_task_response,
+                    image_count=1,
+                    top_k=top_k,
+                    confidence_threshold=confidence_threshold,
+                    chart_key=f"diagnosis_chart_{image_index}",
+                    show_response=False,
+                )
+
+                references = item.get("similar_images", [])
+                if references:
+                    st.subheader("相似參考照片")
+                    columns = st.columns(len(references))
+                    for rank, (column, reference) in enumerate(zip(columns, references), start=1):
+                        with column:
+                            path = reference["image_url"]
+                            try:
+                                if path not in thumbnails:
+                                    thumbnails[path] = api_client.get_reference_image(path)
+                                st.image(thumbnails[path], width="stretch")
+                                st.markdown(
+                                    '<div style="text-align: center; font-size: 0.875rem;">'
+                                    f'相似參考照片 {rank}<br>來源：{html.escape(reference["filename"])}'
+                                    '</div>',
+                                    unsafe_allow_html=True,
+                                )
+                            except APIClientError:
+                                st.warning("參考照片目前無法讀取。")
+                elif item.get("similarity_status") == "UNAVAILABLE":
+                    st.warning("相似照片目前無法取得，仍可查看本張診斷。")
+
+        with st.expander("完整 API 回應（開發測試）"):
+            st.json(st.session_state.latest_task_response)
 
 else:
     st.markdown(
@@ -1500,13 +1472,13 @@ else:
             """
             ### 使用方法
 
-            1. 上傳同一植株的 1～5 張照片。
+            1. 上傳同一作物的 1～5 張照片，每張照片會個別辨識。
             2. 可以填寫症狀、地點及種植環境。
             3. 按下「開始 AI 辨識」。
             4. Streamlit 會建立 FastAPI 任務。
             5. 系統會定期查詢任務狀態。
             6. 完成後顯示診斷、信心度及建議。
-            7. 若已建立本機索引，另顯示第一名病徵的三張相似參考照片。
+            7. API 若可使用參考索引，會為每張有明確診斷的照片顯示最多三張相似照片。
 
             ### 拍攝建議
 
@@ -1514,7 +1486,7 @@ else:
             - 對焦在主要病徵。
             - 避免照片過度模糊。
             - 可從不同角度拍攝同一植株。
-            - 不要在同一任務混入不同植株的照片。
+            - 同一任務請選同一種作物。
 
             ### 支援格式
 
@@ -1529,6 +1501,22 @@ else:
 # ============================================================
 
 st.markdown("---")
+
+diagnosis_seconds = st.session_state.latest_diagnosis_seconds
+if uploaded_files and st.session_state.latest_result and diagnosis_seconds is not None:
+    search_seconds = st.session_state.latest_result.get("timings", {}).get("faiss_seconds")
+    search_time = f"{search_seconds:.2f} 秒" if search_seconds is not None else "—"
+    st.markdown(
+        '<div style="display: flex; justify-content: flex-end;">'
+        '<div style="display: grid; grid-template-columns: auto auto; '
+        'gap: 0.25rem 0.75rem; font-size: 0.875rem;">'
+        '<span>模型推論耗時:</span>'
+        f'<span style="text-align: right;">{diagnosis_seconds:.2f} 秒</span>'
+        '<span>FAISS索引耗時:</span>'
+        f'<span style="text-align: right;">{search_time}</span>'
+        '</div></div>',
+        unsafe_allow_html=True,
+    )
 
 st.markdown(
     """

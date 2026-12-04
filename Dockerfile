@@ -30,11 +30,12 @@ COPY pyproject.toml uv.lock README.md ./
 # --no-dev：不安裝 pytest 等開發套件
 # --no-install-project：此專案不是 Python package，不需要安裝專案本身
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-install-project
+    uv sync --locked --no-dev --no-install-project --extra demo
 
 # 只複製 API 推論真正需要的程式
 COPY api/ ./api/
 COPY predict.py ./
+COPY similarity_demo.py ./
 
 # 四組模型須保留 api/model_registry.py 登錄的相對路徑。
 # 只複製推論需要的權重及類別檔，不將驗證報告、圖表放入映像。

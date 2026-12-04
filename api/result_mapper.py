@@ -142,6 +142,8 @@ def build_api_result(
     merged_predictions: list[tuple[str, float]],
     image_count: int,
     plant: str = "annona",
+    *,
+    individual: bool = False,
 ) -> dict:
     """將多張圖片合併預測轉成 API 結果。"""
 
@@ -241,11 +243,14 @@ def build_api_result(
             result_items.append(item)
 
     if is_uncertain:
+        analyzed = (
+            "系統已分析這張圖片，"
+            if individual else f"系統已合併分析 {image_count} 張同一植株圖片，"
+        )
         summary = {
             "title": "目前無法明確判斷",
             "description": (
-                f"系統已合併分析 {image_count} 張同一植株圖片，"
-                f"但最高候選信心度只有 {normalized_best_confidence}%，"
+                f"{analyzed}但最高候選信心度只有 {normalized_best_confidence}%，"
                 "建議補充更清晰且包含不同部位的照片。"
             ),
             "confidence": normalized_best_confidence,

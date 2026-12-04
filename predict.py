@@ -162,6 +162,40 @@ class PlantDiseasePredictor:
 
         return predictions
 
+    def infer_batch(self, images, *, include_embeddings: bool = False):
+        """以一個 NCHW batch 推論，依輸入順序回傳完整機率及選用特徵。"""
+        tensors = []
+        for image in images:
+            if isinstance(image, Image.Image):
+                tensors.append(self.transform(image.convert("RGB")))
+            else:
+                with Image.open(image) as source:
+                    tensors.append(self.transform(source.convert("RGB")))
+        if not tensors:
+            return []
+
+        inputs = torch.stack(tensors).to(self.device)
+        with torch.inference_mode():
+            embeddings = None
+            if include_embeddings:
+                tokens = self.model.forward_features(inputs)
+                logits = self.model.forward_head(tokens)
+                embeddings = self.model.forward_head(tokens, pre_logits=True).float().cpu().numpy()
+            else:
+                logits = self.model(inputs)
+            probabilities = torch.softmax(logits, dim=1)
+            scores, indices = probabilities.sort(dim=1, descending=True)
+            score_rows = scores.cpu().tolist()
+            index_rows = indices.cpu().tolist()
+
+        return [
+            (
+                [(self.classes_dict[str(label)], score * 100) for label, score in zip(labels, row)],
+                embeddings[index] if embeddings is not None else None,
+            )
+            for index, (row, labels) in enumerate(zip(score_rows, index_rows))
+        ]
+
     def predict_batch(
         self,
         images: List[Union[str, Path, Image.Image]],

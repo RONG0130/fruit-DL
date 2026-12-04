@@ -1,8 +1,9 @@
-"""僅供本機 Streamlit demo 使用的圖片特徵與 FAISS 檢索。"""
+"""圖片特徵與 FAISS 檢索。"""
 
 import hashlib
 import json
 import threading
+from functools import lru_cache
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -126,6 +127,13 @@ def build_crop_indexes(
     return counts
 
 
+@lru_cache(maxsize=32)
+def _load_index(path: Path, mtime_ns: int, size: int):
+    import faiss
+
+    return faiss.deserialize_index(np.frombuffer(path.read_bytes(), dtype="uint8").copy())
+
+
 def search_similar(
     index_dir: Path,
     plant: str,
@@ -133,10 +141,10 @@ def search_similar(
     embedding: np.ndarray,
     model_sha256: str,
     top_k: int = 3,
+    *,
+    data_dir_override: Path | None = None,
 ) -> list[SimilarImage]:
     """只在指定作物與病徵的 train 參考照片內搜尋。"""
-    import faiss
-
     if top_k < 1:
         raise ValueError("top_k 必須大於零")
     manifest = json.loads((index_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -147,13 +155,14 @@ def search_similar(
     if class_name not in manifest["classes"]:
         raise ValueError(f"索引沒有 {class_name} 類別")
     image_paths = manifest["classes"][class_name]
-    index_bytes = (index_dir / f"{class_name}.faiss").read_bytes()
-    index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype="uint8").copy())
+    index_path = (index_dir / f"{class_name}.faiss").resolve()
+    stat = index_path.stat()
+    index = _load_index(index_path, stat.st_mtime_ns, stat.st_size)
     query = _unit_vector(embedding)
     if len(query) != index.d or index.ntotal != len(image_paths):
         raise ValueError("索引維度或圖片清單不一致，請重建索引")
+    data_dir = (data_dir_override or Path(manifest["data_dir"])).resolve()
     scores, ids = index.search(query.reshape(1, -1), index.ntotal)
-    data_dir = Path(manifest["data_dir"]).resolve()
     hits = []
     for score, image_id in zip(scores[0], ids[0]):
         if image_id < 0:

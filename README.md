@@ -2,7 +2,21 @@
 
 本專案以 DINOv3 ViT Large 影像分類模型，提供釋迦、茶葉、豆科及設施小葉菜的病蟲害辨識。FastAPI 負責非同步辨識任務；Streamlit 提供選擇作物、上傳圖片與查看結果的介面。
 
-原始碼套件版本為 `1.1.0`。Docker image 使用 `rong0130/fruit-dl-api:1.0.1` 標籤；兩者是不同的版本標示。更新模型或程式後須重新建置 image；標籤相同不代表 Docker Hub 上的內容已同步更新。
+原始碼套件版本為 `1.1.0`。本版 Docker 映像使用 `rong0130/fruit-dl-api:2.0.1`，同時提供 `linux/amd64` 和 `linux/arm64`。API 版本由網址的 `/v1` 或 `/v2` 決定，這個映像同時提供兩版。
+
+## API v1 與 v2 的差異
+
+| 比較項目 | v1：整批診斷 | v2：逐張診斷 |
+| --- | --- | --- |
+| 主要用途 | 同一病徵的不同角度，合併成一份診斷 | 同一作物的多張照片，各自顯示病蟲害結果 |
+| 建立與查詢 | `POST /v1/tasks`、`GET /v1/tasks/{task_id}` | `POST /v2/tasks`、`GET /v2/tasks/{task_id}` |
+| 輸入 | 一次送同一作物的 1～5 張 JPEG 或 PNG，共用 Bearer Token 驗證 | 與 v1 相同 |
+| 分數計算 | 將每個類別的多張機率取平均，再取前三名 | 直接使用每張自己的機率，各取前三名 |
+| 回應結構 | `result` 是一份 `academy_model_result.v1` 診斷 | `result` 是 `academy_model_result.v2`，`results` 依上傳順序排列，每張的 `diagnosis` 沿用 v1 診斷物件 |
+| 單張下載或驗證失敗 | 整筆任務回傳 `FAILED` | 只有該張回傳 `FAILED`，其他有效圖片仍可產出結果 |
+| FAISS 與耗時 | 無對應欄位 | 每張可回傳最多 3 張參考縮圖，整批提供 GPU 批次推論及 FAISS 查詢耗時 |
+
+例如，同一病害在兩張圖的分數是 80% 和 60%，v1 用平均 70% 參與候選排序，v2 則保留兩張各自的分數。兩版都共用後端的批次推論。新版 Streamlit 使用 v2，現有合作平台可以繼續使用 v1。要切換時，請改用 v2 路徑、使用新的 `platform_task_id`，並逐筆判讀 `result.results[].status`。
 
 ## 支援作物與類別
 
@@ -171,25 +185,32 @@ uv run python .\train_versioned.py --plant facility_leafy_greens --data-dir .\da
 
 新訓練的 run **不會自動成為 API 使用的模型**。若要更新部署模型，須先確認 `classes.json` 的類別與順序，並更新 `api/model_registry.py` 中對應的 run 路徑，再重新建置 Docker image。
 
-## Streamlit 相似參考照片（FAISS demo）
+## API v2 相似參考照片（FAISS）
 
-此功能只在 `app_api.py` 展示，不改 API 回應，也不加入 Docker image。先為四個作物各建立索引；索引只收錄各自 `train/` 的原始圖片，每張一次，不收錄 `val/`、`test/` 或訓練重採樣的次數。索引與圖片路徑清單儲存在已忽略的 `runtime/faiss/`，本機須保留來源圖片。
+新版 Streamlit 使用 API v2。API 一次批次推論上傳的圖片，並用同一次模型運算取得的特徵查詢 FAISS。每張有明確診斷的照片可取得最多三張同作物、同病徵的參考縮圖。
+
+索引只收錄同作物 `train/` 裡的原圖。先安裝 FAISS 依賴，再用目前 API 的模型建立索引：
 
 ```powershell
-# 安裝 demo 專用依賴；Docker 不安裝這組選用依賴
-uv sync --extra demo
-
-# API 與 Streamlit 暫停時建立四作物索引，避免同時占用 GPU 或讀取更新中的索引
+uv sync --locked --extra demo
 uv run --extra demo python .\build_faiss_demo.py --plant all
-
-# 若本機沒有可用的 CUDA，可加入 --device cpu（建立時間會較久）
 ```
 
-如只需重建一個作物，可將 `all` 改成 `annona`、`tea`、`legume` 或 `facility_leafy_greens`。每次更新 `api/model_registry.py` 登錄的模型，須以同一模型重建該作物索引；若本機索引模型版本與目前登錄模型不同，demo 會提示重建。**API 實際執行的模型也須與本機登錄表一致**；目前 API 回應不含可供自動核對的權重版本資訊。
+可將 `all` 改成單一作物。更換模型權重或參考照片後，請為對應作物重建索引。API 會用模型權重雜湊核對索引。若索引、資料或 FAISS 套件無法使用，該張診斷仍會回傳，參考照片狀態為 `UNAVAILABLE`。
 
-若建立索引時使用 `--output-root` 指定其他目錄，啟動 Streamlit 前也須將 `STREAMLIT_FAISS_INDEX_ROOT` 設成該目錄。
+API 讀取 `FRUIT_FAISS_INDEX_ROOT`（預設 `runtime/faiss`）和 `FRUIT_FAISS_DATA_ROOT`（預設 `datasets`）。後者需保留 `<作物>/v1/train/<類別>/<圖片>` 結構。API 只使用 manifest 的相對圖片路徑，因此可直接沿用同版模型與圖片建立的 Windows 索引，不必在容器內改 manifest 的 `data_dir`。
 
-收到 API 合併結果後，Streamlit 會在本機 CPU 逐張計算該病徵分數，選最高分的一張作為檢索圖，僅從相同作物、相同病徵的 `train/` 參考照片顯示最多三張。這會增加 demo 等待時間，但不會重新訓練模型。低信心而要求補拍時不展示參考照片。相似照片是視覺比對資料，不是診斷正確性的證明。
+在 Docker 中用唯讀掛載提供參考資料，SQLite 任務 volume 則照原設定保留：
+
+```bash
+# 加入現有 docker run 指令的選項，放在映像名稱前
+--mount "type=bind,source=$PWD/runtime/faiss,target=/app/reference/faiss,readonly"
+--mount "type=bind,source=$PWD/datasets,target=/app/reference/datasets,readonly"
+-e FRUIT_FAISS_INDEX_ROOT=/app/reference/faiss
+-e FRUIT_FAISS_DATA_ROOT=/app/reference/datasets
+```
+
+正式環境只應掛載有權對外展示的參考圖片。合作平台後端可用同一組 Bearer Token 取得 JPEG 縮圖。API 的 `image_url` 是相對於 API 網域的路徑，連結在原任務保存期間內有效。Streamlit 由伺服器端取得縮圖，再把圖片顯示在瀏覽器。
 
 ## 本機啟動 FastAPI 與 Streamlit
 
@@ -236,10 +257,10 @@ uv run --extra demo streamlit run .\app_api.py
 Docker image 只提供 API。使用這份原始碼與上述四組模型檔案在專案根目錄建置 image：
 
 ```powershell
-docker build -t rong0130/fruit-dl-api:1.0.1 .
+docker build -t fruit-dl-api:2.0.1 .
 ```
 
-如果要使用 Docker Hub 的 image，可以改用 `docker pull rong0130/fruit-dl-api:1.0.1`；請先確認該標籤已推送本次建置的內容。推送指令為 `docker push rong0130/fruit-dl-api:1.0.1`，推送前須登入有權限的 Docker Hub 帳號。
+也可以執行 `docker pull rong0130/fruit-dl-api:2.0.1`，Docker 會選擇符合主機架構的版本。下方使用 Docker Hub 的映像；若要測試本機剛建置的映像，請改用 `fruit-dl-api:2.0.1`。目前的 `docker-compose.yml` 仍指定舊標籤及 AMD64，GB10 請使用 `docker run` 明確選擇新版映像。
 
 在執行 `docker run` 的目錄建立 `.env`，至少包含一行：
 
@@ -251,7 +272,7 @@ ACADEMY_API_TOKEN=<自行設定的 Token>
 
 ```powershell
 # 啟動 API；SQLite 資料保存於 Docker volume
-docker run -d --name fruit-dl-api --restart unless-stopped --gpus all --env-file ".\.env" -p 127.0.0.1:8000:8000 -v fruit-dl-runtime:/app/runtime rong0130/fruit-dl-api:1.0.1
+docker run -d --name fruit-dl-api --restart unless-stopped --gpus all --env-file ".\.env" -p 127.0.0.1:8000:8000 -v fruit-dl-runtime:/app/runtime rong0130/fruit-dl-api:2.0.1
 
 # 查看容器狀態
 docker ps --filter "name=fruit-dl-api"
@@ -259,7 +280,7 @@ docker ps --filter "name=fruit-dl-api"
 
 此範例假設 8000 port 尚未被其他 API 佔用，且沒有同名 container。若已啟動舊版 `fruit-dl-api` 容器，重新建置或拉取 image 後須停止並移除舊容器，再執行上述 `docker run`；`fruit-dl-runtime` volume 仍保存 SQLite 資料。
 
-若要在 Windows 主機的 Streamlit 顯示 FAISS 參考照片，主機仍須備有 `api/model_registry.py` 登錄的四組本機權重、`datasets/<作物>/v1/train/` 原圖及已建立的 `runtime/faiss/` 索引；Docker image 中的模型不會供 Streamlit 直接讀取。缺少這些檔案時，原有 API 診斷仍可使用，但參考照片無法顯示。
+本版 Streamlit 需要支援 `/v2` 的 API 映像。若要顯示相似照片，請把索引與參考照片掛載到 API 容器。只執行 Streamlit 的主機不必準備模型權重、資料集或 FAISS 索引。
 
 若 Streamlit 和圖片伺服器在 Windows 主機上執行，圖片伺服器改用以下指令，讓 Docker 容器能下載圖片：
 
@@ -289,7 +310,7 @@ uv run --extra demo streamlit run .\app_api.py
 
 ## API 使用方式
 
-三支端點都需要 Bearer Token：
+所有端點都需要 Bearer Token。以下是 v1 端點，v2 見後面的逐張辨識說明。
 
 | Method | Path | 用途 |
 | --- | --- | --- |
@@ -322,6 +343,16 @@ POST 回傳 `task_id` 和 `PENDING`。接著以 GET 查詢，直到狀態為 `SU
 
 HTTP 錯誤使用 `{"code": "...", "message": "..."}` 格式，例如認證失敗的 `401 UNAUTHORIZED`、請求驗證失敗的 `400 VALIDATION_ERROR`、模型不可用的 `503 MODEL_UNAVAILABLE`，以及未預期錯誤的 `500 INTERNAL_ERROR`。
 
+
+## API v2 逐張辨識
+
+- `GET /v2/health` 使用相同的服務就緒檢查。
+- `POST /v2/tasks` 使用與 v1 相同的請求格式，一批可提交同作物的 1～5 張圖片。
+- `GET /v2/tasks/{task_id}` 保留 `task_id`、`status` 和處理中的 `progress`。完成後的 `result` 包含 `schema_version: academy_model_result.v2`、`plant`、`results` 和 `timings`。
+- `results` 依原上傳順序排列，`image_index` 從 1 開始。每筆有獨立的 `status`。成功時回傳 `diagnosis`、`similar_images` 和 `similarity_status`；單張圖片下載或驗證失敗時只回傳該張的 `error`。整批的 `SUCCEEDED` 代表已完成處理，仍應檢查各張的狀態。
+- `similarity_status` 為 `SUCCEEDED`、低信心時的 `SKIPPED` 或參考資料異常時的 `UNAVAILABLE`。每個相似照片項目含 `filename`、餘弦相似度 `similarity` 和 `image_url`。對 `image_url` 發送同樣經過 Bearer Token 驗證的 GET 即可取得 JPEG 縮圖。
+- `timings.model_inference_seconds` 是 API 端批次推論秒數，`timings.faiss_seconds` 是整批參考照片查詢秒數，未執行為 `null`。Demo 頁尾的模型耗時另計入按下按鈕到取得回應的等待時間。
+- 同一 `platform_task_id` 的重送仍會取得原有任務。跨版本請使用新的平台任務編號，否則回傳 `TASK_VERSION_CONFLICT`。舊版 v1 繼續回傳多圖平均結果。
 
 ## 測試
 
