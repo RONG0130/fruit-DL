@@ -39,7 +39,7 @@ def test_predictor_batches_images_and_reuses_features():
     assert [embedding.tolist() for _, embedding in results] == [[1.0], [-1.0]]
 
 
-def test_v2_preserves_photo_order_and_serves_authorized_references(tmp_path, monkeypatch):
+def test_versions_preserve_photo_order_or_average_by_endpoint(tmp_path, monkeypatch):
     class Predictor:
         model_path = tmp_path / "model.pth"
 
@@ -98,13 +98,13 @@ def test_v2_preserves_photo_order_and_serves_authorized_references(tmp_path, mon
         raise AssertionError(f"任務 {task_id} 未完成")
 
     with TestClient(main.app) as client:
-        response = client.post("/v2/tasks", json=body, headers=auth)
+        response = client.post("/v1/tasks", json=body, headers=auth)
         assert response.status_code == 200
         task_id = response.json()["task_id"]
-        assert client.post("/v2/tasks", json=body, headers=auth).json()["task_id"] == task_id
-        assert client.post("/v1/tasks", json=body, headers=auth).status_code == 409
-        assert client.get(f"/v1/tasks/{task_id}", headers=auth).status_code == 404
-        data = wait_for_result(client, 2, task_id)
+        assert client.post("/v1/tasks", json=body, headers=auth).json()["task_id"] == task_id
+        assert client.post("/v2/tasks", json=body, headers=auth).status_code == 409
+        assert client.get(f"/v2/tasks/{task_id}", headers=auth).status_code == 404
+        data = wait_for_result(client, 1, task_id)
         assert data["status"] == "SUCCEEDED", data
         results = data["result"]["results"]
         assert [row["image_index"] for row in results] == [1, 2, 3]
@@ -113,6 +113,7 @@ def test_v2_preserves_photo_order_and_serves_authorized_references(tmp_path, mon
         assert results[2]["diagnosis"]["raw_output"]["model_label"] == "Anthracnose"
         thumbnail = results[0]["similar_images"][0]
         assert thumbnail["filename"] == "Rust.jpg"
+        assert thumbnail["image_url"].startswith("/v1/tasks/")
         assert str(tmp_path) not in json.dumps(data, ensure_ascii=False)
         assert "relative_path" not in thumbnail
         assert client.get(thumbnail["image_url"]).status_code == 401
@@ -123,9 +124,19 @@ def test_v2_preserves_photo_order_and_serves_authorized_references(tmp_path, mon
         legacy_body = {
             **body, "platform_task_id": "legacy-multi", "images": [body["images"][0], body["images"][2]],
         }
-        legacy = client.post("/v1/tasks", json=legacy_body, headers=auth)
+        legacy = client.post("/v2/tasks", json=legacy_body, headers=auth)
         assert legacy.status_code == 200
-        legacy_result = wait_for_result(client, 1, legacy.json()["task_id"])["result"]
+        legacy_id = legacy.json()["task_id"]
+        legacy_result = wait_for_result(client, 2, legacy_id)["result"]
         assert legacy_result["schema_version"] == "academy_model_result.v1"
         assert legacy_result["raw_output"] == {"model_label": "Rust", "model_score": 0.525}
         assert "results" not in legacy_result
+        assert legacy_result["similarity_status"] == "SUCCEEDED"
+        assert legacy_result["reference_image_index"] == 1
+        assert legacy_result["timings"]["faiss_seconds"] >= 0
+        combined_thumbnail = legacy_result["similar_images"][0]
+        assert combined_thumbnail["filename"] == "Rust.jpg"
+        assert "relative_path" not in combined_thumbnail
+        assert combined_thumbnail["image_url"] == f"/v2/tasks/{legacy_id}/references/1"
+        assert client.get(combined_thumbnail["image_url"]).status_code == 401
+        assert client.get(combined_thumbnail["image_url"], headers=auth).status_code == 200

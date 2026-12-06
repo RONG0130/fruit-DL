@@ -60,6 +60,13 @@ class TaskVersionConflict(Exception):
     """同一平台任務編號不可跨 API 版本重用。"""
 
 
+def task_diagnosis_mode(payload: dict) -> str:
+    """以辨識模式辨別任務，兼容重新分派 API 路徑前已儲存的任務。"""
+    return payload.get("diagnosis_mode") or (
+        "individual" if payload.get("api_version") == 2 else "combined"
+    )
+
+
 def utc_now() -> datetime:
     """取得包含時區的 UTC 現在時間。"""
     return datetime.now(timezone.utc)
@@ -198,7 +205,7 @@ async def create_or_get_task(request: Any) -> tuple[dict, bool]:
 
         if existing is not None:
             stored = row_to_task(existing)
-            if stored["request"].get("api_version", 1) != payload.get("api_version", 1):
+            if task_diagnosis_mode(stored["request"]) != task_diagnosis_mode(payload):
                 raise TaskVersionConflict(platform_task_id)
             old_plant = stored["request"].get("task", {}).get("plant", "annona")
             new_plant = payload.get("task", {}).get("plant", "annona")

@@ -33,13 +33,13 @@
 
 ## API 契約
 
-API 端點都需要 `Authorization: Bearer <ACADEMY_API_TOKEN>`。v1 保留多張圖片取平均的契約：
+API 端點都需要 `Authorization: Bearer <ACADEMY_API_TOKEN>`。v2 提供多張圖片取平均的合併診斷：
 
-- `GET /v1/health`
-- `POST /v1/tasks`
-- `GET /v1/tasks/{task_id}`
+- `GET /v2/health`
+- `POST /v2/tasks`
+- `GET /v2/tasks/{task_id}`
 
-v2 提供對應的 `/v2/health`、`/v2/tasks`、`/v2/tasks/{task_id}`。完成結果依上傳順序列出每張照片的診斷或錯誤。相似縮圖由 `GET /v2/tasks/{task_id}/images/{image_index}/references/{rank}` 提供。
+v1 提供 `/v1/health`、`/v1/tasks`、`/v1/tasks/{task_id}`。完成結果依上傳順序列出每張照片的診斷或錯誤。相似縮圖由 `GET /v1/tasks/{task_id}/images/{image_index}/references/{rank}` 提供。路由交換後，`schema_version` 仍依資料結構沿用原值。
 
 建立任務時，`task.academy_type` 必須為 `plant_diagnosis`；`task.plant` 可為 `annona`、`tea`、`legume` 或 `facility_leafy_greens`。舊請求省略 `plant` 時仍使用釋迦模型。
 
@@ -98,8 +98,8 @@ uv run pytest -q
 ### FAISS Streamlit Demo
 
 - 使用現有各作物 DINOv3 模型的分類前特徵向量，不使用 CLIP。執行 `uv run --extra demo python .\build_faiss_demo.py --plant all`，將四作物各病徵 `train/` 原圖建立成 `runtime/faiss/` 索引；不收錄 val／test 或重採樣次數。更換模型權重後須重建對應索引。
-- API 兩個版本共用模型批次推論。v2 沿用同一次推論的分類前特徵向量，為每張有明確診斷的照片查詢同作物、同病徵的最多三張參考照片。Streamlit 從 API 取得縮圖。
-- Docker 映像包含 FAISS 依賴。索引與參考原圖由 API 主機唯讀掛載，見 README 的 v2 部署設定。Docker Hub 舊標籤更新前不會包含新版服務。
+- API 兩個版本共用模型批次推論與分類前特徵向量。v1 為每張有明確診斷的照片查詢參考照片；v2 用對合併診斷首要病徵分數最高的上傳照片查詢一組參考照片。Streamlit 從 API 取得縮圖。
+- Docker 映像包含 FAISS 依賴。索引與參考原圖由 API 主機唯讀掛載，見 README 的部署設定。Docker Hub 舊標籤更新前不會包含新版服務。
 
 ## 修改與驗證原則
 

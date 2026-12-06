@@ -345,9 +345,9 @@ async def health():
 
     return {"status": "ok"}
 
-# /v1/tasks: 建立辨識任務。
+# /v2/tasks: 建立多角度合併辨識任務。
 @app.post(
-    "/v1/tasks",
+    "/v2/tasks",
     response_model=CreateTaskResponse,
     status_code=200,
 )
@@ -355,16 +355,16 @@ async def create_task(
     body: CreateTaskRequest,
 ):
     """建立非同步辨識任務。"""
-    return await create_versioned_task(body, 1)
+    return await create_versioned_task(body, "combined")
 
 
-@app.post("/v2/tasks", response_model=CreateTaskResponse)
+@app.post("/v1/tasks", response_model=CreateTaskResponse)
 async def create_individual_task(body: CreateTaskRequest):
     """建立以批次推論處理的逐張辨識任務。"""
-    return await create_versioned_task(body, 2)
+    return await create_versioned_task(body, "individual")
 
 
-async def create_versioned_task(body: CreateTaskRequest, version: int):
+async def create_versioned_task(body: CreateTaskRequest, mode: str):
     if body.task.academy_type != "plant_diagnosis":
         raise APIError(
             status_code=400,
@@ -389,7 +389,9 @@ async def create_versioned_task(body: CreateTaskRequest, version: int):
         )
 
     try:
-        request = body if version == 1 else {**body.model_dump(mode="json"), "api_version": 2}
+        request = body if mode == "combined" else {
+            **body.model_dump(mode="json"), "diagnosis_mode": mode,
+        }
         task, is_new = await store.create_or_get_task(request)
     except store.TaskPlantConflict:
         raise APIError(
@@ -413,23 +415,23 @@ async def create_versioned_task(body: CreateTaskRequest, version: int):
         "status": "PENDING",
     }
 
-# /v1/tasks/{task_id}: 查詢任務
-@app.get("/v1/tasks/{task_id}")
+# /v2/tasks/{task_id}: 查詢合併診斷任務
+@app.get("/v2/tasks/{task_id}")
 async def get_task(task_id: str):
     """查詢任務狀態及結果。"""
-    return await task_response(task_id, 1)
+    return await task_response(task_id, "combined")
 
 
-@app.get("/v2/tasks/{task_id}")
+@app.get("/v1/tasks/{task_id}")
 async def get_individual_task(task_id: str):
     """查詢批次狀態與逐張結果。"""
-    return await task_response(task_id, 2)
+    return await task_response(task_id, "individual")
 
 
-async def get_versioned_task(task_id: str, version: int) -> dict:
+async def get_versioned_task(task_id: str, mode: str) -> dict:
     task = await store.get_task(task_id)
 
-    if task is None or (task.get("request") or {}).get("api_version", 1) != version:
+    if task is None or store.task_diagnosis_mode(task.get("request") or {}) != mode:
         raise APIError(
             status_code=404,
             code="TASK_NOT_FOUND",
@@ -438,8 +440,8 @@ async def get_versioned_task(task_id: str, version: int) -> dict:
     return task
 
 
-async def task_response(task_id: str, version: int) -> dict:
-    task = await get_versioned_task(task_id, version)
+async def task_response(task_id: str, mode: str) -> dict:
+    task = await get_versioned_task(task_id, mode)
     status = task["status"]
 
     response = {
@@ -460,27 +462,24 @@ async def task_response(task_id: str, version: int) -> dict:
 
     if status == "SUCCEEDED":
         result = task["result"]
-        if version == 2:
+        if mode == "individual":
             result = {
                 **result,
                 "results": [
                     {
                         **item,
-                        "similar_images": [
-                            {
-                                "filename": reference["filename"],
-                                "similarity": reference["similarity"],
-                                "image_url": (
-                                    f"/v2/tasks/{task_id}/images/"
-                                    f"{item['image_index']}/references/{rank}"
-                                ),
-                            }
-                            for rank, reference in enumerate(item["similar_images"], start=1)
-                        ],
+                        "similar_images": public_references(
+                            item["similar_images"], f"/v1/tasks/{task_id}/images/{item['image_index']}",
+                        ),
                     }
                     if "similar_images" in item else item
                     for item in result["results"]
                 ],
+            }
+        elif "similar_images" in result:
+            result = {
+                **result,
+                "similar_images": public_references(result["similar_images"], f"/v2/tasks/{task_id}"),
             }
         response["result"] = result
         return response
@@ -496,25 +495,54 @@ async def task_response(task_id: str, version: int) -> dict:
     )
 
 
+def public_references(references: list[dict], prefix: str) -> list[dict]:
+    return [
+        {
+            "filename": reference["filename"],
+            "similarity": reference["similarity"],
+            "image_url": f"{prefix}/references/{rank}",
+        }
+        for rank, reference in enumerate(references, start=1)
+    ]
+
+
+async def reference_thumbnail_response(task_id: str, plant: str, references: list[dict], rank: int):
+    if 1 <= rank <= len(references):
+        try:
+            image = await asyncio.to_thread(
+                load_thumbnail, plant, references[rank - 1]["relative_path"],
+            )
+            return Response(
+                image, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"},
+            )
+        except (OSError, ValueError):
+            LOGGER.warning("任務 %s 的參考縮圖無法讀取", task_id, exc_info=True)
+    raise APIError(404, "REFERENCE_NOT_FOUND", "找不到參考照片")
+
+
 @app.get(
-    "/v2/tasks/{task_id}/images/{image_index}/references/{rank}",
+    "/v2/tasks/{task_id}/references/{rank}",
+    responses={200: {"content": {"image/jpeg": {}}}},
+    response_class=Response,
+)
+async def get_combined_reference_thumbnail(task_id: str, rank: int):
+    """取得多角度合併診斷的參考縮圖。"""
+    task = await get_versioned_task(task_id, "combined")
+    result = task["result"] or {}
+    plant = task["request"].get("task", {}).get("plant", "annona")
+    return await reference_thumbnail_response(task_id, plant, result.get("similar_images", []), rank)
+
+
+@app.get(
+    "/v1/tasks/{task_id}/images/{image_index}/references/{rank}",
     responses={200: {"content": {"image/jpeg": {}}}},
     response_class=Response,
 )
 async def get_reference_thumbnail(task_id: str, image_index: int, rank: int):
     """提供此任務回傳的參考縮圖，使用相同的 Bearer Token 驗證。"""
-    task = await get_versioned_task(task_id, 2)
+    task = await get_versioned_task(task_id, "individual")
     result = task["result"]
     if result is not None and 1 <= image_index <= len(result["results"]):
         references = result["results"][image_index - 1].get("similar_images", [])
-        if 1 <= rank <= len(references):
-            try:
-                image = await asyncio.to_thread(
-                    load_thumbnail, result["plant"], references[rank - 1]["relative_path"],
-                )
-                return Response(
-                    image, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"},
-                )
-            except (OSError, ValueError):
-                LOGGER.warning("任務 %s 的參考縮圖無法讀取", task_id, exc_info=True)
+        return await reference_thumbnail_response(task_id, result["plant"], references, rank)
     raise APIError(404, "REFERENCE_NOT_FOUND", "找不到參考照片")

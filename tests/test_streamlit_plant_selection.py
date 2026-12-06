@@ -59,6 +59,9 @@ def test_changing_plant_invalidates_existing_image_result():
     assert selection_fingerprint("same-image", "annona") != selection_fingerprint(
         "same-image", "tea"
     )
+    assert selection_fingerprint("same-image", "annona", 1) != selection_fingerprint(
+        "same-image", "annona", 2
+    )
     state = {
         "latest_task_id": "old-task",
         "latest_result": {"summary": "old"},

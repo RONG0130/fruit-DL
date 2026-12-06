@@ -46,9 +46,9 @@ PLANT_CLASSES = {
 }
 
 
-def selection_fingerprint(image_fingerprint: str, plant: str) -> str:
-    """同一圖片改選植物時，視為不同診斷案件。"""
-    return f"{plant}:{image_fingerprint}"
+def selection_fingerprint(image_fingerprint: str, plant: str, api_version: int = 1) -> str:
+    """更換圖片、作物或辨識模式時，視為不同診斷案件。"""
+    return f"{api_version}:{plant}:{image_fingerprint}"
 
 
 def clear_task_state(state) -> None:

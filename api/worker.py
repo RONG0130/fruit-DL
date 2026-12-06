@@ -199,7 +199,7 @@ async def process_task(
             prefix=f"{task_id}_"
         ) as temporary_directory:
             plant = request_data.get("task", {}).get("plant", "annona")
-            if request_data.get("api_version", 1) == 2:
+            if store.task_diagnosis_mode(request_data) == "individual":
                 result = await process_individual_images(
                     task_id, predictor, plant, image_inputs, Path(temporary_directory),
                 )
@@ -242,13 +242,18 @@ async def process_task(
 
             all_class_predictions = []
             image_count = len(image_paths)
+            batch = None
+            timings = {"model_inference_seconds": None, "faiss_seconds": None}
 
             # 整個多圖推論期間持有同一模型，其他請求不能切換 GPU。
             async with predictor_for_task(predictor, plant) as selected:
                 if hasattr(selected, "infer_batch"):
+                    model_path = selected.model_path
+                    started = perf_counter()
                     batch = await asyncio.to_thread(
-                        selected.infer_batch, image_paths, include_embeddings=False,
+                        selected.infer_batch, image_paths, include_embeddings=True,
                     )
+                    timings["model_inference_seconds"] = perf_counter() - started
                     all_class_predictions = [scores for scores, _ in batch]
                     await store.mark_processing(task_id, progress=85)
                 else:
@@ -280,6 +285,26 @@ async def process_task(
                 image_count=len(image_paths),
                 plant=plant,
             )
+
+            result.update(similar_images=[], similarity_status="SKIPPED", timings=timings)
+            if batch is not None and not result["need_more_info"]:
+                label = result["raw_output"]["model_label"]
+                selected_index = max(
+                    range(len(batch)),
+                    key=lambda index: dict(all_class_predictions[index])[label],
+                )
+                result["reference_image_index"] = selected_index + 1
+                started = perf_counter()
+                try:
+                    result["similar_images"] = await asyncio.to_thread(
+                        find_references, plant, label, batch[selected_index][1], model_path,
+                    )
+                    result["similarity_status"] = "SUCCEEDED"
+                except Exception:
+                    LOGGER.exception("任務 %s 合併診斷的參考照片查詢失敗", task_id)
+                    result["similarity_status"] = "UNAVAILABLE"
+                finally:
+                    timings["faiss_seconds"] = perf_counter() - started
 
             # API 結果格式已建立，準備寫入 SQLite。
             await store.mark_processing(

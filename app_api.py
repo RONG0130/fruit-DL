@@ -3,16 +3,16 @@
 植物病蟲害智慧辨識系統。
 
 本版本保留學長姐原本的 Streamlit 畫面設計，
-診斷與相似照片搜尋由 FastAPI v2 批次處理，結果按上傳順序顯示。
+FastAPI v1 逐張辨識並查詢相似照片。FastAPI v2 合併多角度照片的診斷。
 
 新的資料流程：
 1. Streamlit 接收使用者上傳的 1～5 張圖片。
-2. Streamlit 呼叫 POST /v2/tasks 建立任務。
-3. Streamlit 呼叫 GET /v2/tasks/{task_id} 輪詢狀態。
+2. Streamlit 依所選模式建立 API 任務。
+3. Streamlit 使用同一版 API 輪詢狀態。
 4. FastAPI 在背景下載圖片並執行模型。
 5. Streamlit 取得 SUCCEEDED 結果後顯示診斷內容。
-6. GET /v2/health 用來確認 FastAPI 是否正常。
-7. Streamlit 向 API 讀取每張診斷相對應的參考縮圖。
+6. 健康檢查用來確認 FastAPI 是否正常。
+7. v1 模式可向 API 取得每張診斷相對應的參考縮圖。
 """
 
 import hashlib
@@ -297,21 +297,13 @@ initialize_session_state()
 # ============================================================
 
 @st.cache_resource
-def get_api_client() -> PlantDiagnosisAPIClient:
-    """
-    建立 FastAPI Client。
-
-    新版 Demo 使用逐張回傳診斷的 v2。
-    """
-
+def get_api_client(api_version: int) -> PlantDiagnosisAPIClient:
+    """依辨識模式建立對應版本的 FastAPI Client。"""
     return PlantDiagnosisAPIClient(
         base_url=API_BASE_URL,
         api_token=API_TOKEN,
-        api_version=2,
+        api_version=api_version,
     )
-
-
-api_client = get_api_client()
 
 
 # ============================================================
@@ -390,7 +382,7 @@ def save_uploaded_files(
             實際保存的本機檔案。
 
         image_inputs：
-            POST /v2/tasks 需要的 images 資料。
+            建立 API 任務需要的 images 資料。
     """
 
     UPLOAD_DIRECTORY.mkdir(
@@ -554,6 +546,7 @@ def convert_api_result_to_predictions(
 
 
 def run_diagnosis(
+    api_client: PlantDiagnosisAPIClient,
     uploaded_files,
     plant: str,
     user_description: str,
@@ -563,10 +556,7 @@ def run_diagnosis(
     """
     建立 FastAPI 任務並輪詢到完成。
 
-    使用的 API：
-    1. GET /v2/health
-    2. POST /v2/tasks
-    3. GET /v2/tasks/{task_id}
+    建立任務與輪詢皆使用側欄選擇的 API 版本。
     """
 
     diagnosis_started_at = time.perf_counter()
@@ -605,7 +595,7 @@ def run_diagnosis(
             )
         )
 
-        # 呼叫 POST /v2/tasks。
+        # 建立所選模式的任務。
         created_task = api_client.create_task(
             platform_task_id=platform_task_id,
             images=image_inputs,
@@ -650,7 +640,7 @@ def run_diagnosis(
         )
 
         while time.monotonic() < deadline:
-            # 呼叫 GET /v2/tasks/{task_id}。
+            # 查詢同一版 API 的任務狀態。
             task_data = api_client.get_task(
                 task_id
             )
@@ -780,6 +770,36 @@ def run_diagnosis(
 # ============================================================
 # 結果顯示
 # ============================================================
+
+def display_reference_gallery(result: dict, api_client: PlantDiagnosisAPIClient) -> None:
+    """顯示 API 提供的相似縮圖，並在本次任務內快取圖片。"""
+    references = result.get("similar_images", [])
+    if not references:
+        if result.get("similarity_status") == "UNAVAILABLE":
+            st.warning("相似照片目前無法取得，仍可查看診斷。")
+        return
+
+    if st.session_state.latest_similarity is None:
+        st.session_state.latest_similarity = {}
+    thumbnails = st.session_state.latest_similarity
+
+    st.subheader("相似參考照片")
+    for rank, (column, reference) in enumerate(zip(st.columns(len(references)), references), start=1):
+        with column:
+            path = reference["image_url"]
+            try:
+                if path not in thumbnails:
+                    thumbnails[path] = api_client.get_reference_image(path)
+                st.image(thumbnails[path], width="stretch")
+                st.markdown(
+                    '<div style="text-align: center; font-size: 0.875rem;">'
+                    f'相似參考照片 {rank}<br>來源：{html.escape(reference["filename"])}'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+            except APIClientError:
+                st.warning("參考照片目前無法讀取。")
+
 
 def display_api_result(
     result: dict,
@@ -1152,6 +1172,17 @@ with st.sidebar:
         key="selected_plant",
     )
 
+    api_version = st.radio(
+        "辨識模式",
+        options=(1, 2),
+        format_func={
+            1: "v1｜每張獨立辨識",
+            2: "v2｜多角度合併辨識",
+        }.__getitem__,
+        key="diagnosis_api_version",
+    )
+    api_client = get_api_client(api_version)
+
     if api_client.health_check():
         st.success("FastAPI：正常")
     else:
@@ -1224,10 +1255,12 @@ st.caption(
     "Streamlit → FastAPI → DINOv3 非同步辨識"
 )
 
-st.info(
-    f"目前選擇：{PLANT_OPTIONS[selected_plant]}。"
-    "請上傳同一作物的照片，每張會各自辨識。"
+upload_hint = (
+    "上傳同一作物的 1～5 張照片，每張可以有不同病徵。"
+    if api_version == 1 else
+    "上傳同一植株、同一病徵的 1～5 張不同角度照片，系統會合併成一份診斷。"
 )
+st.info(f"目前選擇：{PLANT_OPTIONS[selected_plant]}。{upload_hint}")
 
 uploaded_files = st.file_uploader(
     "上傳同一作物的 1～5 張照片",
@@ -1237,9 +1270,7 @@ uploaded_files = st.file_uploader(
         "png",
     ],
     accept_multiple_files=True,
-    help=(
-        "每張照片可以有不同病徵。若要辨識其他作物，請另開一批。"
-    ),
+    key="diagnosis_uploads",
     label_visibility="hidden",
 )
 
@@ -1258,9 +1289,10 @@ if uploaded_files:
     fingerprint = selection_fingerprint(
         calculate_upload_fingerprint(uploaded_files),
         selected_plant,
+        api_version,
     )
 
-    # 使用者換了一組圖片時，清除上一組任務結果。
+    # 換圖片、作物或模式時，清除上一組任務結果。
     if (
         st.session_state.upload_fingerprint
         != fingerprint
@@ -1375,6 +1407,7 @@ if uploaded_files:
 
     if submitted:
         run_diagnosis(
+            api_client=api_client,
             uploaded_files=uploaded_files,
             plant=selected_plant,
             user_description=user_description,
@@ -1401,12 +1434,24 @@ if uploaded_files:
     # 顯示成功結果
     # --------------------------------------------------------
 
-    if st.session_state.latest_result:
+    if st.session_state.latest_result and api_version == 2:
+        st.markdown("---")
+        st.subheader("多角度合併診斷")
+        display_api_result(
+            result=st.session_state.latest_result,
+            task_response=st.session_state.latest_task_response,
+            image_count=len(uploaded_files),
+            top_k=top_k,
+            confidence_threshold=confidence_threshold,
+            chart_key="combined_diagnosis_chart",
+        )
+        reference_index = st.session_state.latest_result.get("reference_image_index")
+        if st.session_state.latest_result.get("similar_images") and reference_index is not None:
+            st.caption(f"以第 {reference_index} 張上傳照片查詢與合併診斷相同的病徵。")
+        display_reference_gallery(st.session_state.latest_result, api_client)
+    elif st.session_state.latest_result:
         st.markdown("---")
         results = st.session_state.latest_result["results"]
-        if st.session_state.latest_similarity is None:
-            st.session_state.latest_similarity = {}
-        thumbnails = st.session_state.latest_similarity
 
         for item in results:
             image_index = item["image_index"]
@@ -1426,27 +1471,7 @@ if uploaded_files:
                     show_response=False,
                 )
 
-                references = item.get("similar_images", [])
-                if references:
-                    st.subheader("相似參考照片")
-                    columns = st.columns(len(references))
-                    for rank, (column, reference) in enumerate(zip(columns, references), start=1):
-                        with column:
-                            path = reference["image_url"]
-                            try:
-                                if path not in thumbnails:
-                                    thumbnails[path] = api_client.get_reference_image(path)
-                                st.image(thumbnails[path], width="stretch")
-                                st.markdown(
-                                    '<div style="text-align: center; font-size: 0.875rem;">'
-                                    f'相似參考照片 {rank}<br>來源：{html.escape(reference["filename"])}'
-                                    '</div>',
-                                    unsafe_allow_html=True,
-                                )
-                            except APIClientError:
-                                st.warning("參考照片目前無法讀取。")
-                elif item.get("similarity_status") == "UNAVAILABLE":
-                    st.warning("相似照片目前無法取得，仍可查看本張診斷。")
+                display_reference_gallery(item, api_client)
 
         with st.expander("完整 API 回應（開發測試）"):
             st.json(st.session_state.latest_task_response)
@@ -1472,13 +1497,13 @@ else:
             """
             ### 使用方法
 
-            1. 上傳同一作物的 1～5 張照片，每張照片會個別辨識。
+            1. 選擇辨識模式。v1 每張獨立辨識，v2 將同一病徵的多角度照片合併。
             2. 可以填寫症狀、地點及種植環境。
             3. 按下「開始 AI 辨識」。
             4. Streamlit 會建立 FastAPI 任務。
             5. 系統會定期查詢任務狀態。
             6. 完成後顯示診斷、信心度及建議。
-            7. API 若可使用參考索引，會為每張有明確診斷的照片顯示最多三張相似照片。
+            7. v1 為各張明確診斷查詢相似照片；v2 為合併診斷查詢一組相似照片。
 
             ### 拍攝建議
 

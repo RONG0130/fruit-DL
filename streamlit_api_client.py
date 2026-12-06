@@ -74,7 +74,7 @@ class PlantDiagnosisAPIClient:
         )
 
     def health_check(self) -> bool:
-        """呼叫 GET /v1/health。"""
+        """檢查所選 API 版本是否可用。"""
 
         try:
             response = httpx.get(
@@ -99,7 +99,7 @@ class PlantDiagnosisAPIClient:
         context: dict | None = None,
         plant: str = "annona",
     ) -> dict:
-        """呼叫 POST /v1/tasks。"""
+        """在所選 API 版本建立任務。"""
 
         payload = {
             "platform_task_id": platform_task_id,
@@ -129,7 +129,7 @@ class PlantDiagnosisAPIClient:
         return self._parse_response(response)
 
     def get_task(self, task_id: str) -> dict:
-        """呼叫 GET /v1/tasks/{task_id}。"""
+        """查詢所選 API 版本的任務。"""
 
         try:
             response = httpx.get(
@@ -148,7 +148,7 @@ class PlantDiagnosisAPIClient:
 
     def get_reference_image(self, path: str) -> bytes:
         """只向設定的 API 主機取得 Bearer Token 保護的相似照片。"""
-        if not path.startswith("/v2/tasks/"):
+        if not path.startswith(f"{self.api_path}/tasks/"):
             raise APIClientError("INVALID_REFERENCE_URL", "參考照片網址格式不正確")
         try:
             response = httpx.get(
