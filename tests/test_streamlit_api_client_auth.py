@@ -99,10 +99,15 @@ def test_create_task_sends_selected_plant_and_defaults_to_annona(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", fake_post)
     client = PlantDiagnosisAPIClient("http://127.0.0.1:8000", "token")
-    client.create_task("first", [{"image_url": "https://example.com/one.jpg"}], plant="tea")
+    client.create_task(
+        "first", [{"image_url": "https://example.com/one.jpg"}],
+        plant="tea", confidence_threshold=30,
+    )
     client.create_task("second", [], context={"location": "屏東"})
 
     assert payloads[0]["task"] == {"academy_type": "plant_diagnosis", "plant": "tea"}
     assert payloads[0]["images"] == [{"image_url": "https://example.com/one.jpg"}]
+    assert payloads[0]["confidence_threshold"] == 30
     assert payloads[1]["task"] == {"academy_type": "plant_diagnosis", "plant": "annona"}
     assert payloads[1]["context"] == {"location": "屏東"}
+    assert "confidence_threshold" not in payloads[1]

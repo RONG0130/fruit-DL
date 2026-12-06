@@ -140,3 +140,20 @@ def test_versions_preserve_photo_order_or_average_by_endpoint(tmp_path, monkeypa
         assert combined_thumbnail["image_url"] == f"/v2/tasks/{legacy_id}/references/1"
         assert client.get(combined_thumbnail["image_url"]).status_code == 401
         assert client.get(combined_thumbnail["image_url"], headers=auth).status_code == 200
+
+        for version in (1, 2):
+            strict_body = {
+                **legacy_body, "platform_task_id": f"strict-v{version}", "confidence_threshold": 95,
+            }
+            response = client.post(f"/v{version}/tasks", json=strict_body, headers=auth)
+            assert response.status_code == 200
+            result = wait_for_result(client, version, response.json()["task_id"])["result"]
+            items = result["results"] if version == 1 else [result]
+            for item in items:
+                assert item.get("diagnosis", item)["need_more_info"]
+                assert item["similarity_status"] == "SKIPPED"
+                assert not item["similar_images"]
+            assert result["timings"]["faiss_seconds"] is None
+
+        invalid = client.post("/v1/tasks", json={**body, "confidence_threshold": 101}, headers=auth)
+        assert invalid.status_code == 400

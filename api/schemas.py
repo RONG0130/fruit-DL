@@ -106,6 +106,10 @@ class CreateTaskRequest(APIModel):
 
     task: TaskInfo
     context: TaskContext | None = None
+    confidence_threshold: int | None = Field(
+        default=None, ge=0, le=100, strict=True,
+        description="本次任務的最低診斷信心度（百分比）。省略時沿用 API 設定。",
+    )
 
 
 class CreateTaskResponse(APIModel):

@@ -108,7 +108,9 @@ async def predictor_for_task(predictor, plant: str):
         yield predictor
 
 
-async def process_individual_images(task_id, predictor, plant, images, temp_dir) -> dict:
+async def process_individual_images(
+    task_id, predictor, plant, images, temp_dir, *, confidence_threshold: int | None = None,
+) -> dict:
     """下載可用圖片後執行一次批次推論，依原順序保存個別結果。"""
     rows = []
     valid_images = []
@@ -140,7 +142,10 @@ async def process_individual_images(task_id, predictor, plant, images, temp_dir)
         await store.mark_processing(task_id, progress=85)
 
         for (row, _), (scores, embedding) in zip(valid_images, predictions, strict=True):
-            diagnosis = build_api_result(scores[:3], image_count=1, plant=plant, individual=True)
+            diagnosis = build_api_result(
+                scores[:3], image_count=1, plant=plant, individual=True,
+                confidence_threshold=confidence_threshold,
+            )
             row.update(status="SUCCEEDED", diagnosis=diagnosis, similar_images=[])
             if diagnosis["need_more_info"]:
                 row["similarity_status"] = "SKIPPED"
@@ -192,6 +197,7 @@ async def process_task(
 
         request_data = task["request"]
         image_inputs = request_data["images"]
+        confidence_threshold = request_data.get("confidence_threshold")
 
         # 每個任務使用獨立暫存資料夾。
         # 離開 with 區塊後會自動刪除圖片。
@@ -202,6 +208,7 @@ async def process_task(
             if store.task_diagnosis_mode(request_data) == "individual":
                 result = await process_individual_images(
                     task_id, predictor, plant, image_inputs, Path(temporary_directory),
+                    confidence_threshold=confidence_threshold,
                 )
                 await store.mark_processing(task_id, progress=95)
                 await store.mark_succeeded(task_id, result)
@@ -284,6 +291,7 @@ async def process_task(
                 ),
                 image_count=len(image_paths),
                 plant=plant,
+                confidence_threshold=confidence_threshold,
             )
 
             result.update(similar_images=[], similarity_status="SKIPPED", timings=timings)

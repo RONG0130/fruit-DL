@@ -320,7 +320,9 @@ uv run --extra demo streamlit run .\app_api.py
 | `POST` | `/v1/tasks`、`/v2/tasks` | 建立非同步辨識任務 |
 | `GET` | `/v1/tasks/{task_id}`、`/v2/tasks/{task_id}` | 用建立任務時的模式查詢狀態、進度或結果 |
 
-`POST /v1/tasks` 的 `task.plant` 可填 `annona`、`tea`、`legume`、`facility_leafy_greens`；省略時預設為 `annona`。請求可包含 1～5 張 JPEG 或 PNG 圖片的可下載 URL。`expires_at` 必須包含時區。
+`task.plant` 可填 `annona`、`tea`、`legume`、`facility_leafy_greens`；省略時預設為 `annona`。請求可包含 1～5 張 JPEG 或 PNG 圖片的可下載 URL。`expires_at` 必須包含時區。
+
+兩版 POST 接受選填的 `confidence_threshold`（0～100 的整數）。它只套用於本次任務，低於該門檻時回傳補拍建議並略過 FAISS。省略或傳 `null` 時沿用 API 的 `MIN_DIAGNOSIS_CONFIDENCE`（未設定時為 50%）。Streamlit 會帶入送出時的滑桿值，調整後須重新辨識。
 
 請求結構範例：
 

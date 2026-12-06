@@ -144,6 +144,7 @@ def build_api_result(
     plant: str = "annona",
     *,
     individual: bool = False,
+    confidence_threshold: int | None = None,
 ) -> dict:
     """將多張圖片合併預測轉成 API 結果。"""
 
@@ -165,10 +166,8 @@ def build_api_result(
     normalized_best_confidence = normalize_confidence(
         best_confidence
     )
-    is_uncertain = (
-        best_confidence
-        < MIN_DIAGNOSIS_CONFIDENCE
-    )
+    threshold = MIN_DIAGNOSIS_CONFIDENCE if confidence_threshold is None else confidence_threshold
+    is_uncertain = best_confidence < threshold
 
     result_items = []
 
@@ -185,7 +184,7 @@ def build_api_result(
                     "模型已完成影像分類，但最高候選"
                     f"「{best_metadata['zh_name']}」的信心度為 "
                     f"{normalized_best_confidence}%，低於 "
-                    f"{MIN_DIAGNOSIS_CONFIDENCE:g}% 的判定門檻；"
+                    f"{threshold:g}% 的判定門檻；"
                     "目前影像資訊不足以提供明確病因。"
                 ),
             }

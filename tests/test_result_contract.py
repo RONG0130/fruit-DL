@@ -313,6 +313,13 @@ def test_normal_result_returns_empty_need_more_info():
 
     assert "need_more_info" in result
     assert result["need_more_info"] == []
+
+
+def test_task_threshold_can_accept_a_prediction_below_the_default():
+    predictions = [("Anthracnose", 45.0), ("Rust", 30.0), ("Mealybug", 25.0)]
+    result = build_api_result(predictions, image_count=1, confidence_threshold=30)
+    assert result["need_more_info"] == []
+    assert result["result_blocks"][0]["items"][0]["confidence"] == 45
     assert isinstance(
         result["need_more_info"],
         list,

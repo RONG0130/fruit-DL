@@ -56,5 +56,6 @@ def clear_task_state(state) -> None:
     for key in (
         "latest_task_id", "latest_result", "latest_task_response", "latest_error",
         "latest_similarity", "latest_diagnosis_seconds",
+        "latest_confidence_threshold",
     ):
         state[key] = None

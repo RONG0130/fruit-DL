@@ -279,6 +279,7 @@ def initialize_session_state() -> None:
         "latest_task_id": None,
         "latest_result": None,
         "latest_diagnosis_seconds": None,
+        "latest_confidence_threshold": None,
         "latest_task_response": None,
         "latest_error": None,
         "latest_similarity": None,
@@ -552,6 +553,7 @@ def run_diagnosis(
     user_description: str,
     location: str,
     environment: str,
+    confidence_threshold: int,
 ) -> None:
     """
     建立 FastAPI 任務並輪詢到完成。
@@ -561,6 +563,7 @@ def run_diagnosis(
 
     diagnosis_started_at = time.perf_counter()
     st.session_state.latest_diagnosis_seconds = None
+    st.session_state.latest_confidence_threshold = confidence_threshold
     st.session_state.latest_similarity = None
 
     if not api_client.health_check():
@@ -600,6 +603,7 @@ def run_diagnosis(
             platform_task_id=platform_task_id,
             images=image_inputs,
             plant=plant,
+            confidence_threshold=confidence_threshold,
             context={
                 "user_description": (
                     user_description or None
@@ -1224,7 +1228,7 @@ with st.sidebar:
         min_value=0,
         max_value=100,
         value=50,
-        help="低於此值時會顯示信心度較低提醒",
+        help="下一筆辨識會使用此門檻。低於門檻時，API 會建議補拍並略過相似照片查詢。",
     )
 
     st.markdown("---")
@@ -1413,6 +1417,7 @@ if uploaded_files:
             user_description=user_description,
             location=location,
             environment=environment,
+            confidence_threshold=confidence_threshold,
         )
 
     # --------------------------------------------------------
@@ -1434,6 +1439,12 @@ if uploaded_files:
     # 顯示成功結果
     # --------------------------------------------------------
 
+    result_threshold = st.session_state.latest_confidence_threshold
+    if result_threshold is None:
+        result_threshold = 50
+    if st.session_state.latest_result and result_threshold != confidence_threshold:
+        st.caption(f"目前結果使用 {result_threshold}% 門檻。請再次辨識以套用 {confidence_threshold}% 門檻。")
+
     if st.session_state.latest_result and api_version == 2:
         st.markdown("---")
         st.subheader("多角度合併診斷")
@@ -1442,7 +1453,7 @@ if uploaded_files:
             task_response=st.session_state.latest_task_response,
             image_count=len(uploaded_files),
             top_k=top_k,
-            confidence_threshold=confidence_threshold,
+            confidence_threshold=result_threshold,
             chart_key="combined_diagnosis_chart",
         )
         reference_index = st.session_state.latest_result.get("reference_image_index")
@@ -1466,7 +1477,7 @@ if uploaded_files:
                     task_response=st.session_state.latest_task_response,
                     image_count=1,
                     top_k=top_k,
-                    confidence_threshold=confidence_threshold,
+                    confidence_threshold=result_threshold,
                     chart_key=f"diagnosis_chart_{image_index}",
                     show_response=False,
                 )

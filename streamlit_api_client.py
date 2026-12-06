@@ -98,6 +98,8 @@ class PlantDiagnosisAPIClient:
         images: list[dict],
         context: dict | None = None,
         plant: str = "annona",
+        *,
+        confidence_threshold: int | None = None,
     ) -> dict:
         """在所選 API 版本建立任務。"""
 
@@ -111,6 +113,8 @@ class PlantDiagnosisAPIClient:
             },
             "context": context,
         }
+        if confidence_threshold is not None:
+            payload["confidence_threshold"] = confidence_threshold
 
         try:
             response = httpx.post(
