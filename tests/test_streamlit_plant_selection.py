@@ -70,6 +70,7 @@ def test_changing_plant_invalidates_existing_image_result():
         "latest_similarity": {"selected_index": 0},
         "latest_diagnosis_seconds": 2.5,
         "latest_confidence_threshold": 30,
+        "latest_excel_context": {"symptoms": "old symptoms"},
         "selected_plant": "tea",
     }
     clear_task_state(state)
@@ -81,6 +82,7 @@ def test_changing_plant_invalidates_existing_image_result():
         "latest_similarity": None,
         "latest_diagnosis_seconds": None,
         "latest_confidence_threshold": None,
+        "latest_excel_context": None,
         "selected_plant": "tea",
     }
 

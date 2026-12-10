@@ -3,16 +3,16 @@
 植物病蟲害智慧辨識系統。
 
 本版本保留學長姐原本的 Streamlit 畫面設計，
-FastAPI v1 逐張辨識並查詢相似照片。FastAPI v2 合併多角度照片的診斷。
+FastAPI v1 合併多角度照片的診斷。FastAPI v2 逐張辨識並查詢相似照片。
 
 新的資料流程：
-1. Streamlit 接收使用者上傳的 1～5 張圖片。
+1. Streamlit 接收使用者上傳的圖片。
 2. Streamlit 依所選模式建立 API 任務。
 3. Streamlit 使用同一版 API 輪詢狀態。
 4. FastAPI 在背景下載圖片並執行模型。
 5. Streamlit 取得 SUCCEEDED 結果後顯示診斷內容。
 6. 健康檢查用來確認 FastAPI 是否正常。
-7. v1 模式可向 API 取得每張診斷相對應的參考縮圖。
+7. 兩種模式都可向 API 取得診斷對應的參考縮圖。
 """
 
 import hashlib
@@ -30,15 +30,18 @@ import pandas as pd
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
+from api.image_limits import DEFAULT_MAX_IMAGE_BYTES, MAX_IMAGES_PER_TASK, MAX_IMAGE_SIZE_MB
 from streamlit_api_client import (
     APIClientError,
     PlantDiagnosisAPIClient,
 )
+from streamlit_excel import build_diagnosis_workbook
 from streamlit_plant import (
     PLANT_OPTIONS,
     PLANT_CLASSES,
     selection_fingerprint,
     clear_task_state,
+    get_diagnosis_items,
 )
 
 
@@ -283,6 +286,7 @@ def initialize_session_state() -> None:
         "latest_task_response": None,
         "latest_error": None,
         "latest_similarity": None,
+        "latest_excel_context": None,
     }
 
     for key, value in default_values.items():
@@ -343,6 +347,9 @@ def validate_uploaded_images(
         uploaded_files,
         start=1,
     ):
+        if uploaded_file.getbuffer().nbytes > DEFAULT_MAX_IMAGE_BYTES:
+            raise ValueError(f"第 {index} 張圖片超過單張 {MAX_IMAGE_SIZE_MB} MB 限制")
+
         suffix = (
             Path(uploaded_file.name)
             .suffix
@@ -483,21 +490,6 @@ def get_attribute_value(
     return None
 
 
-def get_diagnosis_items(
-    result: dict,
-) -> list[dict]:
-    """從 result_blocks 找出 diagnosis items。"""
-
-    for block in result.get(
-        "result_blocks",
-        [],
-    ):
-        if block.get("type") == "diagnosis":
-            return block.get("items", [])
-
-    return []
-
-
 def convert_api_result_to_predictions(
     result: dict,
     top_k: int,
@@ -565,6 +557,7 @@ def run_diagnosis(
     st.session_state.latest_diagnosis_seconds = None
     st.session_state.latest_confidence_threshold = confidence_threshold
     st.session_state.latest_similarity = None
+    st.session_state.latest_excel_context = None
 
     if not api_client.health_check():
         st.session_state.latest_result = None
@@ -700,6 +693,12 @@ def run_diagnosis(
                 st.session_state.latest_result = (
                     task_data["result"]
                 )
+                st.session_state.latest_excel_context = {
+                    "finished_at": datetime.now(timezone(timedelta(hours=8))),
+                    "symptoms": user_description,
+                    "location": location,
+                    "environment": environment,
+                }
 
                 st.session_state.latest_error = None
                 return
@@ -1179,9 +1178,10 @@ with st.sidebar:
     api_version = st.radio(
         "辨識模式",
         options=(1, 2),
+        index=0,
         format_func={
-            1: "v1｜每張獨立辨識",
-            2: "v2｜多角度合併辨識",
+            1: "v1｜多角度合併辨識",
+            2: "v2｜每張獨立辨識",
         }.__getitem__,
         key="diagnosis_api_version",
     )
@@ -1260,14 +1260,14 @@ st.caption(
 )
 
 upload_hint = (
-    "上傳同一作物的 1～5 張照片，每張可以有不同病徵。"
-    if api_version == 1 else
-    "上傳同一植株、同一病徵的 1～5 張不同角度照片，系統會合併成一份診斷。"
+    f"上傳同一作物的 1～{MAX_IMAGES_PER_TASK} 張照片，每張可以有不同病徵。"
+    if api_version == 2 else
+    f"上傳同一植株、同一病徵的 1～{MAX_IMAGES_PER_TASK} 張不同角度照片，系統會合併成一份診斷。"
 )
-st.info(f"目前選擇：{PLANT_OPTIONS[selected_plant]}。{upload_hint}")
+st.info(f"目前選擇：{PLANT_OPTIONS[selected_plant]}。{upload_hint}每張不超過 {MAX_IMAGE_SIZE_MB} MB。")
 
 uploaded_files = st.file_uploader(
-    "上傳同一作物的 1～5 張照片",
+    f"上傳同一作物的 1～{MAX_IMAGES_PER_TASK} 張照片",
     type=[
         "jpg",
         "jpeg",
@@ -1284,9 +1284,9 @@ uploaded_files = st.file_uploader(
 # ============================================================
 
 if uploaded_files:
-    if len(uploaded_files) > 5:
+    if len(uploaded_files) > MAX_IMAGES_PER_TASK:
         st.error(
-            "每次任務最多只能上傳 5 張圖片。"
+            f"每次任務最多只能上傳 {MAX_IMAGES_PER_TASK} 張圖片。"
         )
         st.stop()
 
@@ -1445,7 +1445,27 @@ if uploaded_files:
     if st.session_state.latest_result and result_threshold != confidence_threshold:
         st.caption(f"目前結果使用 {result_threshold}% 門檻。請再次辨識以套用 {confidence_threshold}% 門檻。")
 
-    if st.session_state.latest_result and api_version == 2:
+    if st.session_state.latest_result and st.session_state.latest_excel_context is not None:
+        task_id = st.session_state.latest_task_id
+        workbook = build_diagnosis_workbook(
+            st.session_state.latest_result,
+            version=api_version,
+            task_id=task_id,
+            plant=PLANT_OPTIONS[selected_plant],
+            filenames=[image.name for image in uploaded_files],
+            confidence_threshold=result_threshold,
+            diagnosis_seconds=st.session_state.latest_diagnosis_seconds,
+            **st.session_state.latest_excel_context,
+        )
+        st.download_button(
+            "下載 Excel 辨識結果",
+            data=workbook,
+            file_name=f"fruit-dl-v{api_version}-{task_id}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            on_click="ignore",
+        )
+
+    if st.session_state.latest_result and api_version == 1:
         st.markdown("---")
         st.subheader("多角度合併診斷")
         display_api_result(
@@ -1489,7 +1509,7 @@ if uploaded_files:
 
 else:
     st.markdown(
-        """
+        f"""
         <p style="
             text-align: center;
             color: #ffffff;
@@ -1497,7 +1517,7 @@ else:
             border-radius: 10px;
             padding: 0.6rem 1rem;
         ">
-            請上傳 1～5 張圖片開始診斷
+            請上傳 1～{MAX_IMAGES_PER_TASK} 張圖片開始診斷
         </p>
         """,
         unsafe_allow_html=True,
@@ -1508,13 +1528,13 @@ else:
             """
             ### 使用方法
 
-            1. 選擇辨識模式。v1 每張獨立辨識，v2 將同一病徵的多角度照片合併。
+            1. 選擇辨識模式。v1 將同一病徵的多角度照片合併，v2 每張獨立辨識。
             2. 可以填寫症狀、地點及種植環境。
             3. 按下「開始 AI 辨識」。
             4. Streamlit 會建立 FastAPI 任務。
             5. 系統會定期查詢任務狀態。
             6. 完成後顯示診斷、信心度及建議。
-            7. v1 為各張明確診斷查詢相似照片；v2 為合併診斷查詢一組相似照片。
+            7. v1 為合併診斷查詢一組相似照片；v2 為各張明確診斷查詢相似照片。
 
             ### 拍攝建議
 

@@ -345,9 +345,9 @@ async def health():
 
     return {"status": "ok"}
 
-# /v2/tasks: 建立多角度合併辨識任務。
+# /v1/tasks: 建立多角度合併辨識任務。
 @app.post(
-    "/v2/tasks",
+    "/v1/tasks",
     response_model=CreateTaskResponse,
     status_code=200,
 )
@@ -358,7 +358,7 @@ async def create_task(
     return await create_versioned_task(body, "combined")
 
 
-@app.post("/v1/tasks", response_model=CreateTaskResponse)
+@app.post("/v2/tasks", response_model=CreateTaskResponse)
 async def create_individual_task(body: CreateTaskRequest):
     """建立以批次推論處理的逐張辨識任務。"""
     return await create_versioned_task(body, "individual")
@@ -415,14 +415,14 @@ async def create_versioned_task(body: CreateTaskRequest, mode: str):
         "status": "PENDING",
     }
 
-# /v2/tasks/{task_id}: 查詢合併診斷任務
-@app.get("/v2/tasks/{task_id}")
+# /v1/tasks/{task_id}: 查詢合併診斷任務
+@app.get("/v1/tasks/{task_id}")
 async def get_task(task_id: str):
     """查詢任務狀態及結果。"""
     return await task_response(task_id, "combined")
 
 
-@app.get("/v1/tasks/{task_id}")
+@app.get("/v2/tasks/{task_id}")
 async def get_individual_task(task_id: str):
     """查詢批次狀態與逐張結果。"""
     return await task_response(task_id, "individual")
@@ -469,7 +469,7 @@ async def task_response(task_id: str, mode: str) -> dict:
                     {
                         **item,
                         "similar_images": public_references(
-                            item["similar_images"], f"/v1/tasks/{task_id}/images/{item['image_index']}",
+                            item["similar_images"], f"/v2/tasks/{task_id}/images/{item['image_index']}",
                         ),
                     }
                     if "similar_images" in item else item
@@ -479,7 +479,7 @@ async def task_response(task_id: str, mode: str) -> dict:
         elif "similar_images" in result:
             result = {
                 **result,
-                "similar_images": public_references(result["similar_images"], f"/v2/tasks/{task_id}"),
+                "similar_images": public_references(result["similar_images"], f"/v1/tasks/{task_id}"),
             }
         response["result"] = result
         return response
@@ -521,7 +521,7 @@ async def reference_thumbnail_response(task_id: str, plant: str, references: lis
 
 
 @app.get(
-    "/v2/tasks/{task_id}/references/{rank}",
+    "/v1/tasks/{task_id}/references/{rank}",
     responses={200: {"content": {"image/jpeg": {}}}},
     response_class=Response,
 )
@@ -534,7 +534,7 @@ async def get_combined_reference_thumbnail(task_id: str, rank: int):
 
 
 @app.get(
-    "/v1/tasks/{task_id}/images/{image_index}/references/{rank}",
+    "/v2/tasks/{task_id}/images/{image_index}/references/{rank}",
     responses={200: {"content": {"image/jpeg": {}}}},
     response_class=Response,
 )

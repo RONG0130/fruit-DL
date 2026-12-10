@@ -6,19 +6,19 @@
 
 ## API v1 與 v2 的差異
 
-| 比較項目 | v1：逐張診斷 | v2：多角度合併診斷 |
+| 比較項目 | v1：多角度合併診斷 | v2：逐張診斷 |
 | --- | --- | --- |
-| 主要用途 | 同一作物的多張照片，各自顯示病蟲害結果 | 同一病徵的不同角度，合併成一份診斷 |
+| 主要用途 | 同一病徵的不同角度，合併成一份診斷 | 同一作物的多張照片，各自顯示病蟲害結果 |
 | 建立與查詢 | `POST /v1/tasks`、`GET /v1/tasks/{task_id}` | `POST /v2/tasks`、`GET /v2/tasks/{task_id}` |
-| 輸入 | 上傳同一作物的 1～5 張照片，每張可有不同病徵（JPEG 或 PNG） | 上傳同一植株、同一病徵的 1～5 張不同角度照片（JPEG 或 PNG） |
-| 分數計算 | 直接使用每張自己的機率，各取前三名 | 將每個類別的多張機率取平均，再取前三名 |
-| 回應結構 | `academy_model_result.v2` 批次物件，`results` 依上傳順序排列 | 一份 `academy_model_result.v1` 診斷物件 |
-| 單張下載或驗證失敗 | 只有該張回傳 `FAILED`，其他有效圖片仍可產出結果 | 整筆任務回傳 `FAILED` |
-| FAISS 與耗時 | 每張可回傳最多 3 張參考縮圖，整批提供 GPU 批次推論及 FAISS 查詢耗時 | 一份合併診斷可回傳最多 3 張參考縮圖，並提供 GPU 批次推論及 FAISS 查詢耗時 |
+| 輸入 | 上傳同一植株、同一病徵的 1～10 張不同角度照片（JPEG 或 PNG，每張不超過 20 MB） | 上傳同一作物的 1～10 張照片，每張可有不同病徵（JPEG 或 PNG，每張不超過 20 MB） |
+| 分數計算 | 將每個類別的多張機率取平均，再取前三名 | 直接使用每張自己的機率，各取前三名 |
+| 回應結構 | 一份 `academy_model_result.v1` 診斷物件 | `academy_model_result.v2` 批次物件，`results` 依上傳順序排列 |
+| 單張下載或驗證失敗 | 整筆任務回傳 `FAILED` | 只有該張回傳 `FAILED`，其他有效圖片仍可產出結果 |
+| FAISS 與耗時 | 一份合併診斷可回傳最多 3 張參考縮圖，並提供 GPU 批次推論及 FAISS 查詢耗時 | 每張可回傳最多 3 張參考縮圖，整批提供 GPU 批次推論及 FAISS 查詢耗時 |
 
-例如，同一病害在兩張圖的分數是 80% 和 60%，v1 保留兩張各自的分數，v2 用平均 70% 參與候選排序。兩版共用後端的批次推論。Streamlit 由側邊欄選擇版本，預設為 v1。
+例如，同一病害在兩張圖的分數是 80% 和 60%，v1 用平均 70% 參與候選排序，v2 保留兩張各自的分數。兩版共用後端的批次推論。Streamlit 由側邊欄選擇版本，預設為 v1 多角度合併診斷。
 
-原本用 `/v1` 取得合併診斷的合作平台須切換到 `/v2`，原本用 `/v2` 取得逐張診斷的則切到 `/v1`。JSON 的 `schema_version` 仍代表資料結構，兩種結構的識別碼保持原值。已儲存的任務保留辨識模式，請用重新對應後的路徑查詢。
+若從上一版更新，原本用 `/v2` 取得合併診斷的呼叫須切換到 `/v1`，原本用 `/v1` 取得逐張診斷的則切到 `/v2`。JSON 的 `schema_version` 代表資料結構，識別碼保持原值。已儲存的任務保留辨識模式，請用重新對應後的路徑查詢。
 
 ## 支援作物與類別
 
@@ -57,7 +57,7 @@ API 以「作物＋模型標籤」查中文名稱、問題類型與學名，避�
 
 - **FastAPI**：Bearer Token 驗證、非同步任務、SQLite 任務紀錄及標準化 `result_blocks`。
 - **模型管理器**：依作物切換模型，同一時間只持有一個 predictor，以配合 8 GB GPU。
-- **Streamlit**：選擇作物、上傳 1～5 張 JPEG／PNG 圖片、輪詢任務及顯示結果。
+- **Streamlit**：選擇作物、上傳 1～10 張 JPEG／PNG 圖片（每張不超過 20 MB）、輪詢任務及顯示結果。
 - **Docker image**：只封裝 FastAPI 與四組推論模型；Streamlit 在 image 外執行。
 
 ## 模型檔案
@@ -189,7 +189,9 @@ uv run python .\train_versioned.py --plant facility_leafy_greens --data-dir .\da
 
 ## API 相似參考照片（FAISS）
 
-API 一次批次推論上傳的圖片，並用同一次模型運算取得的特徵查詢 FAISS。v1 為每張有明確診斷的照片查詢最多三張同作物、同病徵的參考縮圖。v2 在有明確合併診斷時，以對首要病徵分數最高的上傳照片查詢一組參考縮圖。
+API 一次批次推論上傳的圖片，並用同一次模型運算取得的特徵查詢 FAISS。v1 在有明確合併診斷時，以對首要病徵分數最高的上傳照片查詢一組參考縮圖。v2 為每張有明確診斷的照片查詢最多三張同作物、同病徵的參考縮圖。
+
+兩版都會排除與本次任務任一上傳照片內容相同的索引原圖，即使檔名不同也會排除。符合條件的參考照少於三張時，會顯示實際找到的張數。
 
 索引只收錄同作物 `train/` 裡的原圖。先安裝 FAISS 依賴，再用目前 API 的模型建立索引：
 
@@ -252,7 +254,7 @@ $env:STREAMLIT_IMAGE_BASE_URL = "http://127.0.0.1:9000"
 uv run --extra demo streamlit run .\app_api.py
 ```
 
-開啟 `http://127.0.0.1:8501`，選擇作物並上傳相同作物的 1～5 張圖片。
+開啟 `http://127.0.0.1:8501`，選擇作物並上傳相同作物的 1～10 張圖片。
 
 ## 使用 Docker image 與本機 Streamlit
 
@@ -320,7 +322,7 @@ uv run --extra demo streamlit run .\app_api.py
 | `POST` | `/v1/tasks`、`/v2/tasks` | 建立非同步辨識任務 |
 | `GET` | `/v1/tasks/{task_id}`、`/v2/tasks/{task_id}` | 用建立任務時的模式查詢狀態、進度或結果 |
 
-`task.plant` 可填 `annona`、`tea`、`legume`、`facility_leafy_greens`；省略時預設為 `annona`。請求可包含 1～5 張 JPEG 或 PNG 圖片的可下載 URL。`expires_at` 必須包含時區。
+`task.plant` 可填 `annona`、`tea`、`legume`、`facility_leafy_greens`；省略時預設為 `annona`。請求可包含 1～10 張 JPEG 或 PNG 圖片的可下載 URL。`expires_at` 必須包含時區。每張檔案預設最多 20 MB（20,971,520 位元組），同時仍受單張 2,500 萬像素限制。
 
 兩版 POST 接受選填的 `confidence_threshold`（0～100 的整數）。它只套用於本次任務，低於該門檻時回傳補拍建議並略過 FAISS。省略或傳 `null` 時沿用 API 的 `MIN_DIAGNOSIS_CONFIDENCE`（未設定時為 50%）。Streamlit 會帶入送出時的滑桿值，調整後須重新辨識。
 
@@ -348,21 +350,21 @@ POST 回傳 `task_id` 和 `PENDING`。接著以 GET 查詢，直到狀態為 `SU
 HTTP 錯誤使用 `{"code": "...", "message": "..."}` 格式，例如認證失敗的 `401 UNAUTHORIZED`、請求驗證失敗的 `400 VALIDATION_ERROR`、模型不可用的 `503 MODEL_UNAVAILABLE`，以及未預期錯誤的 `500 INTERNAL_ERROR`。
 
 
-## API v1 逐張辨識
+## API v2 逐張辨識
 
-- `GET /v1/health` 使用相同的服務就緒檢查。
-- `POST /v1/tasks` 一批可提交同作物的 1～5 張圖片。
-- `GET /v1/tasks/{task_id}` 保留 `task_id`、`status` 和處理中的 `progress`。完成後的 `result` 包含 `schema_version: academy_model_result.v2`、`plant`、`results` 和 `timings`。
+- `GET /v2/health` 使用相同的服務就緒檢查。
+- `POST /v2/tasks` 一批可提交同作物的 1～10 張圖片。
+- `GET /v2/tasks/{task_id}` 保留 `task_id`、`status` 和處理中的 `progress`。完成後的 `result` 包含 `schema_version: academy_model_result.v2`、`plant`、`results` 和 `timings`。
 - `results` 依原上傳順序排列，`image_index` 從 1 開始。每筆有獨立的 `status`。成功時回傳 `diagnosis`、`similar_images` 和 `similarity_status`；單張圖片下載或驗證失敗時只回傳該張的 `error`。整批的 `SUCCEEDED` 代表已完成處理，仍應檢查各張的狀態。
 - `similarity_status` 為 `SUCCEEDED`、低信心時的 `SKIPPED` 或參考資料異常時的 `UNAVAILABLE`。每個相似照片項目含 `filename`、餘弦相似度 `similarity` 和 `image_url`。對 `image_url` 發送同樣經過 Bearer Token 驗證的 GET 即可取得 JPEG 縮圖。
 - `timings.model_inference_seconds` 是 API 端批次推論秒數，`timings.faiss_seconds` 是整批參考照片查詢秒數，未執行為 `null`。Demo 頁尾的模型耗時另計入按下按鈕到取得回應的等待時間。
 - 同一 `platform_task_id` 以相同模式重送仍會取得原有任務。若要改用另一種模式，請使用新的平台任務編號，否則回傳 `TASK_VERSION_CONFLICT`。
 
-## API v2 多角度合併辨識
+## API v1 多角度合併辨識
 
-`POST /v2/tasks` 提交同一植株、同一病徵的多角度照片。後端先批次推論，再按病害類別取平均。查詢 `GET /v2/tasks/{task_id}` 時，成功會回傳一份 `academy_model_result.v1` 診斷，含 `model`、`summary`、`result_blocks`、`need_more_info` 和 `raw_output`。
+`POST /v1/tasks` 提交同一植株、同一病徵的多角度照片。後端先批次推論，再按病害類別取平均。查詢 `GET /v1/tasks/{task_id}` 時，成功會回傳一份 `academy_model_result.v1` 診斷，含 `model`、`summary`、`result_blocks`、`need_more_info` 和 `raw_output`。
 
-新版也回傳 `similar_images`、`similarity_status` 與 `timings`。執行相似查詢時，`reference_image_index` 表示採用第幾張上傳圖編號（從 1 開始）。縮圖由 `GET /v2/tasks/{task_id}/references/{rank}` 提供，需相同的 Bearer Token。低信心或索引不可用時，合併診斷仍可查看。
+診斷也回傳 `similar_images`、`similarity_status` 與 `timings`。執行相似查詢時，`reference_image_index` 表示採用第幾張上傳圖編號（從 1 開始）。縮圖由 `GET /v1/tasks/{task_id}/references/{rank}` 提供，需相同的 Bearer Token。低信心或索引不可用時，合併診斷仍可查看。
 
 ## 測試
 

@@ -2,10 +2,14 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
+from pydantic import ValidationError
 
 from api import image_downloader, store
 from api import main
@@ -241,6 +245,55 @@ def test_schema_accepts_valid_request_and_ignores_unknown_fields():
     assert "unknown_root_field" not in serialized
     assert "unknown_image_field" not in serialized["images"][0]
     assert "unknown_task_field" not in serialized["task"]
+
+
+def test_schema_accepts_ten_images_but_rejects_eleven():
+    payload = valid_request_payload()
+    payload["images"] *= 10
+    assert len(CreateTaskRequest.model_validate(payload).images) == 10
+
+    payload["images"].append(payload["images"][0])
+    with pytest.raises(ValidationError) as error:
+        CreateTaskRequest.model_validate(payload)
+    assert error.value.errors()[0]["loc"] == ("images",)
+
+
+@pytest.mark.parametrize(("extra_byte", "content_length"), [(0, False), (1, False), (1, True)])
+def test_image_downloader_enforces_twenty_mb(tmp_path, monkeypatch, extra_byte, content_length):
+    limit = 20 * 1024 * 1024
+    with BytesIO() as file:
+        Image.new("RGB", (16, 16)).save(file, "JPEG")
+        jpeg = file.getvalue()
+
+    class ImageStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield jpeg
+            remaining = limit + extra_byte - len(jpeg)
+            padding = bytes(1024 * 1024)
+            while remaining:
+                chunk = padding[:remaining]
+                yield chunk
+                remaining -= len(chunk)
+
+    headers = {"Content-Length": str(limit + extra_byte)} if content_length else {}
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, headers=headers, stream=ImageStream())
+    )
+    original_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        image_downloader.httpx,
+        "AsyncClient",
+        lambda **kwargs: original_client(transport=transport, **kwargs),
+    )
+    image = valid_request_payload()["images"][0]
+    if extra_byte:
+        with pytest.raises(image_downloader.ImageDownloadError) as error:
+            asyncio.run(image_downloader.download_images([image], tmp_path))
+        assert error.value.code == "IMAGE_TOO_LARGE"
+        assert "20 MB" in error.value.message
+    else:
+        path, = asyncio.run(image_downloader.download_images([image], tmp_path))
+        assert path.stat().st_size == limit
 
 
 def test_schema_accepts_expired_url_for_async_failure():

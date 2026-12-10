@@ -56,5 +56,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
     CMD ["/app/.venv/bin/python", "-c", "import os, urllib.request; request = urllib.request.Request('http://127.0.0.1:8000/v1/health', headers={'Authorization': 'Bearer ' + os.environ['ACADEMY_API_TOKEN']}); urllib.request.urlopen(request, timeout=5).read()"]
 
-# 啟動 FastAPI；只有一個 Worker，由模型管理器依植物切換 GPU 模型。
-CMD ["/app/.venv/bin/uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# 啟動 v1 API；只有一個 Worker，由模型管理器依植物切換 GPU 模型。
+CMD ["/app/.venv/bin/uvicorn", "api.main_v1:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

@@ -28,6 +28,7 @@ from api.image_downloader import (
 from api.result_mapper import build_api_result
 from api.model_registry import ModelManager
 from api.references import find_references
+from similarity_demo import uploaded_image_fingerprints
 
 
 LOGGER = logging.getLogger(__name__)
@@ -129,18 +130,20 @@ async def process_individual_images(
 
     timings = {"model_inference_seconds": None, "faiss_seconds": None}
     if valid_images:
+        image_paths = [path for _, path in valid_images]
         await store.mark_processing(task_id, progress=40)
         async with predictor_for_task(predictor, plant) as selected:
             model_path = selected.model_path
             started = perf_counter()
             predictions = await asyncio.to_thread(
                 selected.infer_batch,
-                [path for _, path in valid_images],
+                image_paths,
                 include_embeddings=True,
             )
             timings["model_inference_seconds"] = perf_counter() - started
         await store.mark_processing(task_id, progress=85)
 
+        exclude_fingerprints = None
         for (row, _), (scores, embedding) in zip(valid_images, predictions, strict=True):
             diagnosis = build_api_result(
                 scores[:3], image_count=1, plant=plant, individual=True,
@@ -152,8 +155,11 @@ async def process_individual_images(
                 continue
             started = perf_counter()
             try:
+                if exclude_fingerprints is None:
+                    exclude_fingerprints = await asyncio.to_thread(uploaded_image_fingerprints, image_paths)
                 row["similar_images"] = await asyncio.to_thread(
                     find_references, plant, scores[0][0], embedding, model_path,
+                    exclude_fingerprints=exclude_fingerprints,
                 )
                 row["similarity_status"] = "SUCCEEDED"
             except Exception:
@@ -304,8 +310,10 @@ async def process_task(
                 result["reference_image_index"] = selected_index + 1
                 started = perf_counter()
                 try:
+                    exclude_fingerprints = await asyncio.to_thread(uploaded_image_fingerprints, image_paths)
                     result["similar_images"] = await asyncio.to_thread(
                         find_references, plant, label, batch[selected_index][1], model_path,
+                        exclude_fingerprints=exclude_fingerprints,
                     )
                     result["similarity_status"] = "SUCCEEDED"
                 except Exception:

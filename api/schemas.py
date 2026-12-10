@@ -19,6 +19,8 @@ from pydantic import (
     field_validator,
 )
 
+from api.image_limits import MAX_IMAGES_PER_TASK
+
 
 class APIModel(BaseModel):
     """
@@ -101,7 +103,7 @@ class CreateTaskRequest(APIModel):
 
     images: list[ImageInput] = Field(
         min_length=1,
-        max_length=5,
+        max_length=MAX_IMAGES_PER_TASK,
     )
 
     task: TaskInfo

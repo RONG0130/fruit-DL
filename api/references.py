@@ -22,7 +22,7 @@ def _model_digest(path: Path, mtime_ns: int, size: int) -> str:
     return checkpoint_sha256(path)
 
 
-def find_references(plant, label, embedding, model_path) -> list[dict]:
+def find_references(plant, label, embedding, model_path, *, exclude_fingerprints: frozenset[bytes]) -> list[dict]:
     index_root = Path(os.getenv("FRUIT_FAISS_INDEX_ROOT", str(PROJECT_ROOT / "runtime/faiss")))
     index_dir = index_root / plant
     if not (index_dir / "manifest.json").is_file():
@@ -34,6 +34,7 @@ def find_references(plant, label, embedding, model_path) -> list[dict]:
     data_root = reference_root(plant)
     hits = search_similar(
         index_dir, plant, label, embedding, model_sha, data_dir_override=data_root,
+        exclude_fingerprints=exclude_fingerprints,
     )
     return [
         {

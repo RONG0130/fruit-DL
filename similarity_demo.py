@@ -3,14 +3,15 @@
 import hashlib
 import json
 import threading
-from functools import lru_cache
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageOps
 
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
@@ -20,6 +21,28 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 class SimilarImage:
     path: Path
     similarity: float
+
+
+def image_fingerprint(original: Image.Image) -> bytes:
+    """Compare decoded pixels independently of filenames and file metadata."""
+    image = ImageOps.exif_transpose(original).convert("RGB")
+    digest = hashlib.sha256(f"{image.width}x{image.height}:".encode("ascii"))
+    digest.update(image.tobytes())
+    return digest.digest()
+
+
+def _file_fingerprint(path: Path) -> bytes:
+    with Image.open(path) as image:
+        return image_fingerprint(image)
+
+
+def uploaded_image_fingerprints(paths: Iterable[Path]) -> frozenset[bytes]:
+    return frozenset(_file_fingerprint(path) for path in paths)
+
+
+@lru_cache(maxsize=512)
+def _reference_fingerprint(path: Path, mtime_ns: int, size: int) -> bytes:
+    return _file_fingerprint(path)
 
 
 def checkpoint_sha256(path: Path) -> str:
@@ -143,6 +166,7 @@ def search_similar(
     top_k: int = 3,
     *,
     data_dir_override: Path | None = None,
+    exclude_fingerprints: Collection[bytes] = frozenset(),
 ) -> list[SimilarImage]:
     """只在指定作物與病徵的 train 參考照片內搜尋。"""
     if top_k < 1:
@@ -170,6 +194,14 @@ def search_similar(
         path = (data_dir / image_paths[int(image_id)]).resolve()
         if not path.is_relative_to(data_dir / "train") or not path.is_file():
             continue
+        if exclude_fingerprints:
+            try:
+                stat = path.stat()
+                fingerprint = _reference_fingerprint(path, stat.st_mtime_ns, stat.st_size)
+            except (OSError, Image.DecompressionBombError):
+                continue
+            if fingerprint in exclude_fingerprints:
+                continue
         hits.append(SimilarImage(path=path, similarity=float(score)))
         if len(hits) == top_k:
             break
@@ -207,6 +239,7 @@ def retrieve_demo_gallery(
             embedding=embedding,
             model_sha256=model_sha256,
             top_k=3,
+            exclude_fingerprints={image_fingerprint(image) for image in images},
         )
     return selected_index, hits
 

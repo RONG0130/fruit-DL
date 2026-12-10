@@ -54,20 +54,38 @@ def test_versions_preserve_photo_order_or_average_by_endpoint(tmp_path, monkeypa
     data_root = tmp_path / "datasets"
     data_dir = data_root / "annona" / "v1"
     classes = ["Rust", "Anthracnose"]
-    for label in classes:
+    for label, color in zip(classes, ("green", "blue"), strict=True):
         folder = data_dir / "train" / label
         folder.mkdir(parents=True)
-        Image.new("RGB", (16, 16)).save(folder / f"{label}.jpg")
+        Image.new("RGB", (16, 16), color).save(folder / f"{label}.jpg")
+    duplicate = data_dir / "train" / "Rust" / "duplicate.jpg"
+    Image.new("RGB", (16, 16), "red").save(duplicate)
+    Image.new("RGB", (16, 16), "orange").save(duplicate.with_name("another.jpg"))
+    Image.new("RGB", (16, 16), "purple").save(duplicate.with_name("fallback.jpg"))
+    features = {
+        "duplicate.jpg": [1, 0], "Rust.jpg": [4, 1], "another.jpg": [1, 1],
+        "fallback.jpg": [0, 1], "Anthracnose.jpg": [1, 0],
+    }
     index_root = tmp_path / "faiss"
     build_crop_indexes(
         "annona", data_dir, index_root / "annona", classes,
-        checkpoint_sha256(Predictor.model_path), lambda path: np.array([1, 0]),
+        checkpoint_sha256(Predictor.model_path),
+        lambda path: np.array(features[path.name]),
     )
 
     async def download(images, target_directory, progress_callback=None):
         if any("bad.jpg" in image["image_url"] for image in images):
             raise ImageDownloadError("IMAGE_DOWNLOAD_FAILED", "could not download")
-        return [target_directory / f"{i}.jpg" for i in range(len(images))]
+        target_directory.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for i, image in enumerate(images):
+            path = target_directory / f"upload-{i}.jpg"
+            if image["image_url"].endswith("third.jpg"):
+                path.write_bytes(duplicate.read_bytes())
+            else:
+                Image.new("RGB", (16, 16), "yellow").save(path)
+            paths.append(path)
+        return paths
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "tasks.db")
     monkeypatch.setattr(main, "load_predictor", Predictor)
@@ -98,22 +116,24 @@ def test_versions_preserve_photo_order_or_average_by_endpoint(tmp_path, monkeypa
         raise AssertionError(f"任務 {task_id} 未完成")
 
     with TestClient(main.app) as client:
-        response = client.post("/v1/tasks", json=body, headers=auth)
+        response = client.post("/v2/tasks", json=body, headers=auth)
         assert response.status_code == 200
         task_id = response.json()["task_id"]
-        assert client.post("/v1/tasks", json=body, headers=auth).json()["task_id"] == task_id
-        assert client.post("/v2/tasks", json=body, headers=auth).status_code == 409
-        assert client.get(f"/v2/tasks/{task_id}", headers=auth).status_code == 404
-        data = wait_for_result(client, 1, task_id)
+        assert client.post("/v2/tasks", json=body, headers=auth).json()["task_id"] == task_id
+        assert client.post("/v1/tasks", json=body, headers=auth).status_code == 409
+        assert client.get(f"/v1/tasks/{task_id}", headers=auth).status_code == 404
+        data = wait_for_result(client, 2, task_id)
         assert data["status"] == "SUCCEEDED", data
         results = data["result"]["results"]
         assert [row["image_index"] for row in results] == [1, 2, 3]
         assert [row["status"] for row in results] == ["SUCCEEDED", "FAILED", "SUCCEEDED"]
         assert results[0]["diagnosis"]["raw_output"]["model_label"] == "Rust"
         assert results[2]["diagnosis"]["raw_output"]["model_label"] == "Anthracnose"
+        assert [hit["filename"] for hit in results[0]["similar_images"]] == [
+            "Rust.jpg", "another.jpg", "fallback.jpg",
+        ]
         thumbnail = results[0]["similar_images"][0]
-        assert thumbnail["filename"] == "Rust.jpg"
-        assert thumbnail["image_url"].startswith("/v1/tasks/")
+        assert thumbnail["image_url"].startswith("/v2/tasks/")
         assert str(tmp_path) not in json.dumps(data, ensure_ascii=False)
         assert "relative_path" not in thumbnail
         assert client.get(thumbnail["image_url"]).status_code == 401
@@ -124,20 +144,22 @@ def test_versions_preserve_photo_order_or_average_by_endpoint(tmp_path, monkeypa
         legacy_body = {
             **body, "platform_task_id": "legacy-multi", "images": [body["images"][0], body["images"][2]],
         }
-        legacy = client.post("/v2/tasks", json=legacy_body, headers=auth)
+        legacy = client.post("/v1/tasks", json=legacy_body, headers=auth)
         assert legacy.status_code == 200
         legacy_id = legacy.json()["task_id"]
-        legacy_result = wait_for_result(client, 2, legacy_id)["result"]
+        legacy_result = wait_for_result(client, 1, legacy_id)["result"]
         assert legacy_result["schema_version"] == "academy_model_result.v1"
         assert legacy_result["raw_output"] == {"model_label": "Rust", "model_score": 0.525}
         assert "results" not in legacy_result
         assert legacy_result["similarity_status"] == "SUCCEEDED"
         assert legacy_result["reference_image_index"] == 1
         assert legacy_result["timings"]["faiss_seconds"] >= 0
+        assert [hit["filename"] for hit in legacy_result["similar_images"]] == [
+            "Rust.jpg", "another.jpg", "fallback.jpg",
+        ]
         combined_thumbnail = legacy_result["similar_images"][0]
-        assert combined_thumbnail["filename"] == "Rust.jpg"
         assert "relative_path" not in combined_thumbnail
-        assert combined_thumbnail["image_url"] == f"/v2/tasks/{legacy_id}/references/1"
+        assert combined_thumbnail["image_url"] == f"/v1/tasks/{legacy_id}/references/1"
         assert client.get(combined_thumbnail["image_url"]).status_code == 401
         assert client.get(combined_thumbnail["image_url"], headers=auth).status_code == 200
 
@@ -148,7 +170,7 @@ def test_versions_preserve_photo_order_or_average_by_endpoint(tmp_path, monkeypa
             response = client.post(f"/v{version}/tasks", json=strict_body, headers=auth)
             assert response.status_code == 200
             result = wait_for_result(client, version, response.json()["task_id"])["result"]
-            items = result["results"] if version == 1 else [result]
+            items = result["results"] if version == 2 else [result]
             for item in items:
                 assert item.get("diagnosis", item)["need_more_info"]
                 assert item["similarity_status"] == "SKIPPED"

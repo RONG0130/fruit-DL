@@ -98,9 +98,10 @@ def test_search_rejects_model_version_mismatch(tmp_path):
         )
 
 
-def test_gallery_chooses_image_with_highest_score_for_api_winner(tmp_path, monkeypatch):
+def test_gallery_chooses_highest_score_and_excludes_same_pixels(tmp_path, monkeypatch):
     data = tmp_path / "data"
-    _photo(data / "train" / "Rust" / "reference.png", "red")
+    _photo(data / "train" / "Rust" / "copy.png", "red")
+    _photo(data / "train" / "Rust" / "reference.png", "green")
     index_dir = tmp_path / "indexes" / "annona"
     build_crop_indexes(
         plant="annona",
@@ -108,7 +109,7 @@ def test_gallery_chooses_image_with_highest_score_for_api_winner(tmp_path, monke
         output_dir=index_dir,
         class_names=["Rust"],
         model_sha256="same-model",
-        embed_image=lambda _: np.array([0, 1], dtype="float32"),
+        embed_image=lambda path: np.array([0, 1] if path.name == "copy.png" else [1, 0], dtype="float32"),
     )
 
     class TrackingLock:

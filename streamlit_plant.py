@@ -48,7 +48,15 @@ PLANT_CLASSES = {
 
 def selection_fingerprint(image_fingerprint: str, plant: str, api_version: int = 1) -> str:
     """更換圖片、作物或辨識模式時，視為不同診斷案件。"""
-    return f"{api_version}:{plant}:{image_fingerprint}"
+    return f"v{api_version}:{plant}:{image_fingerprint}"
+
+
+def get_diagnosis_items(result: dict) -> list[dict]:
+    """Return the diagnosis candidates from an API result."""
+    for block in result.get("result_blocks", []):
+        if block.get("type") == "diagnosis":
+            return block.get("items", [])
+    return []
 
 
 def clear_task_state(state) -> None:
@@ -56,6 +64,6 @@ def clear_task_state(state) -> None:
     for key in (
         "latest_task_id", "latest_result", "latest_task_response", "latest_error",
         "latest_similarity", "latest_diagnosis_seconds",
-        "latest_confidence_threshold",
+        "latest_confidence_threshold", "latest_excel_context",
     ):
         state[key] = None

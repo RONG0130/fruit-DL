@@ -16,12 +16,13 @@ from typing import Awaitable, Callable
 import httpx
 from PIL import Image, UnidentifiedImageError
 
+from api.image_limits import DEFAULT_MAX_IMAGE_BYTES
 
-# 單張圖片最大容量，預設 10 MB。
+# 單張圖片最大容量，預設 20 MB。
 MAX_IMAGE_BYTES = int(
     os.getenv(
         "MAX_IMAGE_BYTES",
-        str(10 * 1024 * 1024),
+        str(DEFAULT_MAX_IMAGE_BYTES),
     )
 )
 
@@ -266,7 +267,7 @@ async def download_images(
                                 code="IMAGE_TOO_LARGE",
                                 message=(
                                     f"第 {index} 張圖片超過"
-                                    "單張 10 MB 限制"
+                                    f"單張 {MAX_IMAGE_BYTES / (1024 * 1024):g} MB 限制"
                                 ),
                             )
 
@@ -281,7 +282,7 @@ async def download_images(
                                     code="IMAGE_TOO_LARGE",
                                     message=(
                                         f"第 {index} 張圖片超過"
-                                        "單張 10 MB 限制"
+                                        f"單張 {MAX_IMAGE_BYTES / (1024 * 1024):g} MB 限制"
                                     ),
                                 )
 
